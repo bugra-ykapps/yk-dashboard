@@ -375,6 +375,7 @@ table.heat{border-spacing:4px;font-size:12.5px}
       <div class="actions">
         <button class="round pull" id="bPullM" title="Pull live data from every source"><svg class="i arrow" viewBox="0 0 24 24"><path d="M7 17 17 7M8 7h9v9"/></svg><span class="spin"></span></button>
         <button class="round" id="bPromo" title="Promotions (ad credits)"><svg class="i" viewBox="0 0 24 24"><path d="M12.6 2.6A2 2 0 0 0 11.2 2H4a2 2 0 0 0-2 2v7.2a2 2 0 0 0 .6 1.4l8.7 8.7a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg></button>
+        <button class="round" id="bBid" title="Fixed bid channels"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M15 9.5c-.5-1-1.6-1.5-3-1.5-1.7 0-3 .9-3 2s1.3 1.6 3 2 3 .9 3 2-1.3 2-3 2c-1.4 0-2.5-.5-3-1.5M12 6v2M12 16v2"/></svg></button>
         <button class="round" id="bTheme" title="Light / dark"><svg class="i" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg></button>
         <button class="round" id="bSet" title="Settings · data sources"><svg class="i" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg></button>
       </div>
@@ -413,6 +414,18 @@ table.heat{border-spacing:4px;font-size:12.5px}
   <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:20px"><button class="btn" id="pCancel">Cancel</button><button class="btn dark" id="pSave">Add promotion</button></div>
 </div></div>
 
+<div class="modal" id="bmodal"><div class="box">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px"><h3 style="margin:0;font-size:18px">Fixed Bid Channels</h3><button class="round" id="bClose" title="Close" style="width:34px;height:34px;box-shadow:none;background:var(--card-2)"><svg class="i" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+  <div id="bList" class="plist"></div>
+  <div class="pform">
+    <div><label>App group</label><select id="bGrp" class="sel"></select></div>
+    <div><label>Channel</label><select id="bSrc" class="sel"></select></div>
+    <div><label>Start date</label><input id="bStart" type="date"></div>
+    <div><label>Event</label><select id="bEv" class="sel"></select></div>
+    <div class="wide"><label>Bid (USD per event)</label><input id="bAmt" type="number" min="0" step="0.01" inputmode="decimal" placeholder="3.00"></div>
+  </div>
+  <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:20px"><button class="btn" id="bCancel">Cancel</button><button class="btn dark" id="bSave">Add bid</button></div>
+</div></div>
 <script>/*__YK_EMBED__*/</script>
 <script>
 /* ============================================================ config / state */
@@ -448,13 +461,26 @@ function osFromName(s){s=String(s||'').toLowerCase(); if(/(^|[_\s-])(and|android
 /** PostHog $os: Adapty's server-side events (trials, purchases) carry none; Adapty here is App Store only, so they are iOS (as is macOS = iPad app on Mac) */
 const phOs=o=>{o=String(o||'').toLowerCase();return o===''||o==='macos'||o==='ios'?'ios':o;};
 const osOfAppId=id=>/^id\d+$/.test(String(id||''))?'ios':(id?'android':'');
-function classify(src){ src=String(src||'').toLowerCase(); if(/facebook|meta|instagram|fb/.test(src))return'meta'; if(/google|adwords|youtube|uac/.test(src))return'google'; if(/apple|asa|searchads/.test(src))return'asa'; return'other'; }
+/** fixed-bid channels: AppsFlyer media source (lower case) → channel key (filled by build from the fixed_bids tab) */
+let FB={};
+const appGroup=a=>String(a||'').replace(/\s+(ios|android)$/i,'').trim();
+const fbKey=src=>'fb_'+String(src).toLowerCase().replace(/[^a-z0-9]+/g,'_');
+/** every channel that carries spend: the three networks + fixed-bid channels */
+const spendChans=()=>['meta','google','asa',...(D.fbKeys||[])];
+function classify(src){ const k=FB[String(src||'').toLowerCase()]; return k||classify0(src); }
+function classify0(src){ src=String(src||'').toLowerCase(); if(/facebook|meta|instagram|fb/.test(src))return'meta'; if(/google|adwords|youtube|uac/.test(src))return'google'; if(/apple|asa|searchads/.test(src))return'asa'; return'other'; }
 
 /** ISO country code; AppsFlyer writes the United Kingdom as UK */
 const ccNorm=c=>{c=String(c||'').toUpperCase().trim();return c==='UK'?'GB':c};
 function build(){
   const T = S.raw.tabs, ok=r=>S.app==='all'||!r.app||r.app===S.app;
   const n = x=>+x||0;
+  // fixed-bid channels (pay per event, AppsFlyer is the only source): each gets its own channel key
+  D.bids=(T.fixed_bids||[]).map(r=>({id:String(r.id),grp:String(r.app_group||''),src:String(r.media_source||''),ev:String(r.event||''),start:String(r.start).slice(0,10),bid:n(r.bid_usd),note:String(r.note||'')}))
+    .filter(b=>b.bid>0&&isoDay(b.start)&&b.grp&&b.src&&b.ev);
+  FB={}; Object.keys(CH).filter(k=>k.startsWith('fb_')).forEach(k=>delete CH[k]);
+  D.bids.forEach(b=>{const k=fbKey(b.src);FB[b.src.toLowerCase()]=k;if(!CH[k])CH[k]={name:b.src.replace(/_int$/i,''),color:'var(--c4)'}});
+  D.fbKeys=[...new Set(Object.values(FB))];
   // unified daily fact: date, channel, app, campaign, adset, ad, spend, impr, clicks, installs, trials
   const fact=[];
   (T.meta_ads_daily||[]).filter(ok).forEach(r=>fact.push({date:String(r.date),ch:'meta',os:osFromName(r.campaign)||osFromName(r.adset),app:r.app,camp:r.campaign,campId:r.campaign_id,set:r.adset,adId:r.ad_id,ad:r.ad,spend:n(r.spend),impr:n(r.impressions),clk:n(r.clicks),inst:n(r.installs),trial:n(r.trials),v3:n(r.video_3s),v100:n(r.video_p100)}));
@@ -465,6 +491,24 @@ function build(){
   if(asa.length) asa.forEach(r=>fact.push({date:String(r.date),ch:'asa',os:'ios',app:r.app,camp:r.campaign,campId:r.campaign_id,set:'',spend:n(r.spend),impr:n(r.impressions),clk:n(r.taps),inst:n(r.installs),trial:0}));
   else af.filter(r=>r.ch==='asa').forEach(r=>fact.push({date:r.date,ch:'asa',os:'ios',app:r.app,camp:r.camp||'Apple Search Ads',set:'',spend:r.spend,impr:r.impr,clk:r.clk,inst:r.inst,trial:r.trial}));
   D.asaSource=asa.length?'api':'appsflyer';
+  // Fixed-bid channels: impressions, clicks and installs from AppsFlyer; spend = that day's billable events × the bid
+  // in force that day (per app group + channel, a bid holds from its start date until the next bid starts).
+  D.bidUse={};
+  if(D.bids.length){
+    const fbSet=new Set(D.fbKeys), campOf=c=>c&&c!=='None'?String(c):'(no campaign)';
+    const tl={}; D.bids.forEach(b=>{(tl[b.grp+'|'+b.src.toLowerCase()]||(tl[b.grp+'|'+b.src.toLowerCase()]=[])).push(b)});
+    Object.values(tl).forEach(a=>a.sort((x,y)=>x.start<y.start?-1:1));
+    const bidAt=(app,src,d)=>{const a=tl[appGroup(app)+'|'+String(src).toLowerCase()];let b=null;if(a)for(const x of a){if(x.start<=d)b=x;else break}return b};
+    const charge=(b,r,count)=>{if(!count)return;const u=D.bidUse[b.id]||(D.bidUse[b.id]={n:0,cost:0,first:null,last:null});u.n+=count;u.cost+=count*b.bid;
+      if(!u.first||r.date<u.first)u.first=r.date;if(!u.last||r.date>u.last)u.last=r.date;
+      fact.push({date:r.date,ch:fbKey(b.src),os:r.os,app:r.app,camp:campOf(r.camp),set:'',spend:count*b.bid,impr:0,clk:0,inst:0,trial:0,fixed:true})};
+    af.filter(r=>fbSet.has(r.ch)).forEach(r=>{
+      fact.push({date:r.date,ch:r.ch,os:r.os,app:r.app,camp:campOf(r.camp),set:'',spend:0,impr:r.impr,clk:r.clk,inst:r.inst,trial:0});
+      const b=bidAt(r.app,r.src,r.date); if(b&&b.ev==='install')charge(b,r,r.inst);});
+    (T.af_events_daily||[]).filter(ok).forEach(r=>{const src=String(r.media_source||'');if(!FB[src.toLowerCase()])return;
+      const d=String(r.date),b=bidAt(r.app,src,d); if(!b||b.ev!==String(r.event))return;
+      charge(b,{date:d,os:osOfAppId(r.app_id),app:r.app,camp:r.campaign},n(r.unique_users));});
+  }
   // Trials: network APIs don't report them (Meta iOS is SKAN-only, Google/ASA count installs), AppsFlyer does
   // (Adapty → AppsFlyer events). Network rows keep spend/installs; AppsFlyer adds trial rows, matched to the
   // network's campaign name (AppsFlyer drops the "_iOS" tag) or ASA campaign id.
@@ -782,7 +826,7 @@ VIEWS.overview.after=()=>{
   renderCum($('#ov_cum'));
   const w=win(), dates=dayList(w.from==='0000'?(D.fact.map(r=>r.date).sort()[0]||S.end):w.from,w.to), rows=D.fact.filter(r=>inR(r.date,dates[0],w.to));
   const byCh=k=>rows.filter(r=>r.ch===k);
-  const vis=S.chan==='all'?['meta','google','asa']:[S.chan];
+  const vis=S.chan==='all'?spendChans().filter(k=>D.fact.some(r=>r.ch===k)):[S.chan];
   timeChart($('#ch_spend'),{dates,type:'bar',stacked:true,fmt:fUsd,series:vis.map(k=>({name:CH[k].name,color:CH[k].color,values:dailySeries(byCh(k),'spend',dates)}))});
   timeChart($('#ch_inst'),{dates,type:'bar',fmt:fK,series:[{name:'Installs',color:'var(--c1)',values:dailySeries(rows.filter(chanOk),'inst',dates)}]});
   const wr=D.fact.filter(r=>inR(r.date,w.from,w.to)&&chanOk(r)), g=groupBy(wr,r=>r.ch,r=>({ch:r.ch}));
@@ -811,7 +855,7 @@ const channelsAfter=()=>{
   const rows=winRows(),g=groupBy(rows,r=>r.ch,r=>({ch:r.ch}));
   hbar($('#c_share'),g.map(r=>({name:CH[r.ch].name,value:r.spend,color:CH[r.ch].color})),fUsd);
   hbar($('#c_cpt'),g.filter(r=>r.trial>0).map(r=>({name:CH[r.ch].name,value:r.cpt,color:CH[r.ch].color})),fUsd2);
-  const w=win(),dates=dayList(w.from==='0000'?(D.fact.map(r=>r.date).sort()[0]||S.end):w.from,w.to),vis=S.chan==='all'?['meta','google','asa']:[S.chan];
+  const w=win(),dates=dayList(w.from==='0000'?(D.fact.map(r=>r.date).sort()[0]||S.end):w.from,w.to),vis=S.chan==='all'?spendChans().filter(k=>D.fact.some(r=>r.ch===k)):[S.chan];
   const rr=k=>rows.filter(r=>r.ch===k);
   const ratioSeries=(k,a,b,mult=1)=>{const A=dailySeries(rr(k),a,dates),B=dailySeries(rr(k),b,dates);return {name:CH[k].name,color:CH[k].color,values:A.map((x,i)=>B[i]>0?x/B[i]*mult:NaN),num:A,den:B,mult}};
   timeChart($('#c_ctr'),{dates,type:'line',fmt:fPct,zero:false,series:vis.map(k=>ratioSeries(k,'clk','impr'))});
@@ -862,11 +906,11 @@ function w0Model(){
   const first=w.from==='0000'?(D.cohorts.map(r=>r.d).sort()[0]||S.end):w.from;
   const dates=dayList(first,finishedTo(w.to));
   if(!D.cohorts.length||!dates.length) return null;
-  const spendBy=ch=>{const m={};D.fact.filter(r=>ch==='all'?['meta','google','asa'].includes(r.ch):r.ch===ch).forEach(r=>m[r.date]=(m[r.date]||0)+r.spend);return m};
+  const spendBy=ch=>{const m={};D.fact.filter(r=>ch==='all'?spendChans().includes(r.ch):r.ch===ch).forEach(r=>m[r.date]=(m[r.date]||0)+r.spend);return m};
   const revBy=ch=>{const m={};D.cohorts.filter(r=>r.ch===ch&&isFinite(r.w0)).forEach(r=>m[r.d]=(m[r.d]||0)+r.w0);return m};
   const instBy=ch=>{const m={};D.cohorts.filter(r=>r.ch===ch).forEach(r=>m[r.d]=(m[r.d]||0)+r.inst);return m};
   const main=wa?'all':S.chan, sp=spendBy(main), rv=revBy(main), ins=instBy(main);
-  const split=wa&&S.w0split?['meta','google','asa']:[];
+  const split=wa&&S.w0split?spendChans().filter(k=>D.fact.some(r=>r.ch===k)):[];
   const extra=split.map(c=>({c,sp:spendBy(c),rv:revBy(c)}));
   const rows=dates.map(d=>{const o={date:d,inst:ins[d]||0,spend:sp[d]||0,rev:rv[d]||0};o.roas=div(o.rev,o.spend);extra.forEach(x=>{o['roas_'+x.c]=div(x.rv[d]||0,x.sp[d]||0);o['rev_'+x.c]=x.rv[d]||0;o['spend_'+x.c]=x.sp[d]||0});return o});
   return {rows,dates,split,main};
@@ -877,7 +921,7 @@ function renderW0(chartEl,tableEl){
   if(!m){chartEl.innerHTML='<div class="empty">No finished install-day cohorts in this window yet.</div>'; if(tableEl)tableEl.innerHTML=''; return;}
   const SPLIT=['var(--c4)','var(--c2)','var(--c3)'], col=k=>m.rows.map(r=>r[k]);
   const series=[{name:m.main==='all'?'Total':CH[m.main].name,color:'var(--c1)',values:col('roas'),num:col('rev'),den:col('spend')}];
-  m.split.forEach((c,i)=>series.push({name:CH[c].name,color:SPLIT[i],values:col('roas_'+c),num:col('rev_'+c),den:col('spend_'+c)}));
+  m.split.forEach((c,i)=>series.push({name:CH[c].name,color:SPLIT[i%SPLIT.length],values:col('roas_'+c),num:col('rev_'+c),den:col('spend_'+c)}));
   timeChart(chartEl,{dates:m.dates,type:'line',fmt:fX,series});
   if(tableEl){
     const keys=['inst','spend','rev',...m.split.flatMap(c=>['rev_'+c,'spend_'+c])];
@@ -1054,7 +1098,7 @@ function weekly(rows,numKeys,strictKeys){
 const RCOLS=[[0,'D0'],[3,'D3'],[6,'W0'],[13,'W1'],[20,'W2'],[27,'W3'],[34,'W4']];
 function cohortRoasRows(){
   const w=win(), wa=S.chan==='all', main=wa?'all':S.chan;
-  const sp={};D.fact.filter(r=>wa?['meta','google','asa'].includes(r.ch):r.ch===S.chan).forEach(r=>sp[r.date]=(sp[r.date]||0)+r.spend);
+  const sp={};D.fact.filter(r=>wa?spendChans().includes(r.ch):r.ch===S.chan).forEach(r=>sp[r.date]=(sp[r.date]||0)+r.spend);
   const by={};D.cohorts.filter(r=>r.ch===main).forEach(r=>{const o=by[r.d]||(by[r.d]={d:r.d,label:r.d,inst:0,spend:sp[r.d]||0});o.inst+=r.inst;RCOLS.forEach(([p])=>{o['r'+p]=(o['r'+p]===undefined?0:o['r'+p])+r.rv[p]})});
   // purchasers of each start day (trial start, or first purchase without a trial) and how many still renew
   const now=Date.now(); people().forEach(p=>{const o=by[p.start];if(!o||!p.pays.length)return;o.payers=(o.payers||0)+1;const st=statusAt(p,now);if(st.type==='sub'&&st.renewing)o.active=(o.active||0)+1;});
@@ -1192,10 +1236,10 @@ const TABS_UI=[['overview','Overview'],['actives','Active Users'],['subs','Subsc
 const TITLES={...Object.fromEntries(TABS_UI),sources:'Data Sources'};
 /* where each page's numbers come from (shown when hovering a page, chart or table title) */
 const SOURCES={
-  overview:[['Spend, installs','Meta, Google Ads, Apple Search Ads (minus promotions)'],['Trials','AppsFlyer'],['Total ROAS','Adapty net revenue ÷ all ad spend'],['W0','Adapty install cohorts'],['Net revenue, paid subs','Adapty'],['Payers','PostHog']],
+  overview:[['Spend, installs','Meta, Google Ads, Apple Search Ads (minus promotions); fixed-bid channels: AppsFlyer events × bid'],['Trials','AppsFlyer'],['Total ROAS','Adapty net revenue ÷ all ad spend'],['W0','Adapty install cohorts'],['Net revenue, paid subs','Adapty'],['Payers','PostHog']],
   subs:[['Everything','Adapty analytics']],
   channels:[['Spend, impr., clicks, installs','Meta, Google Ads, Apple Search Ads'],['Trials','AppsFlyer']],
-  campaigns:[['Spend, impr., clicks, installs','Meta, Google Ads, Apple Search Ads'],['Trials','AppsFlyer'],['W0','Adapty install cohorts']],
+  campaigns:[['Spend, impr., clicks, installs','Meta, Google Ads, Apple Search Ads; fixed-bid channels: AppsFlyer (spend = events × bid)'],['Trials','AppsFlyer'],['W0','Adapty install cohorts']],
   channels:[['Spend, impr., clicks, installs','Meta, Google Ads, Apple Search Ads'],['Trials','AppsFlyer']],
   actives:[['Subscribers & trials','Adapty events in PostHog']],
   users:[['Users, DAU, trials, payers','PostHog'],['Trial→paid, install→paid','Adapty events in PostHog'],['Paid installs','Meta, Google Ads, Apple Search Ads']],
@@ -1401,6 +1445,58 @@ $('#pSave').onclick=async()=>{
   try{const j=await call(q);if(!EMBED){try{localStorage.setItem(CACHE_KEY,JSON.stringify(j))}catch(e){}}S.animate=true;setData(j,false);$('#pAmt').value='';$('#pNote').value='';drawPromos();toast(`Promotion added: ${fUsd2(+q.amount)} on ${CH[q.network].name}`);}
   catch(e){toast('Could not save: '+esc(e.message));}
   b.disabled=false;b.textContent='Add promotion';
+};
+/* ---- fixed bid channels: pay-per-event channels only AppsFlyer reports (stored in the sheet's "fixed_bids" tab).
+   A bid holds for its app group + channel from its start date until the next bid of that pair starts. */
+function bidOptions(){
+  const T=S.raw.tabs, af=T.appsflyer_daily||[], ev=T.af_events_daily||[];
+  const groups=[...new Set([...af.map(r=>appGroup(r.app)),...D.bids.map(b=>b.grp)].filter(Boolean))].sort();
+  const g=$('#bGrp'), cur=g.value; g.innerHTML=groups.map(x=>`<option${x===cur?' selected':''}>${esc(x)}</option>`).join('');
+  if(!cur&&groups.includes('Fontly'))g.value='Fontly';
+  bidChannels();
+}
+function bidChannels(){
+  const T=S.raw.tabs, grp=$('#bGrp').value, inst={};
+  // channels AppsFlyer sees for this app group, minus the networks that report their own spend and organic
+  (T.appsflyer_daily||[]).filter(r=>appGroup(r.app)===grp).forEach(r=>{const s=String(r.media_source||'').trim();
+    if(!s||s==='None'||/^(organic|restricted)$/i.test(s)||classify0(s)!=='other')return;inst[s]=(inst[s]||0)+(+r.installs||0)});
+  D.bids.filter(b=>b.grp===grp).forEach(b=>{if(!(b.src in inst))inst[b.src]=0});
+  const list=Object.keys(inst).sort((a,b)=>inst[b]-inst[a]||a.localeCompare(b)), el=$('#bSrc'), cur=el.value;
+  el.innerHTML=list.length?list.map(x=>`<option${x===cur?' selected':''}>${esc(x)}</option>`).join(''):'<option value="">No other channels in AppsFlyer</option>';
+  bidEvents();
+}
+function bidEvents(){
+  const T=S.raw.tabs, grp=$('#bGrp').value, src=$('#bSrc').value, rows=(T.af_events_daily||[]).filter(r=>appGroup(r.app)===grp), cnt={};
+  const mine=rows.filter(r=>String(r.media_source)===src);
+  (mine.length?mine:rows).forEach(r=>{const e=String(r.event);cnt[e]=(cnt[e]||0)+(+r.unique_users||0)});
+  const list=['install',...Object.keys(cnt).sort((a,b)=>cnt[b]-cnt[a]).filter(e=>e!=='install')], el=$('#bEv'), cur=el.value;
+  el.innerHTML=list.map(x=>`<option${x===cur?' selected':''}>${esc(x)}</option>`).join('');
+  if(!cur||!list.includes(cur)){const t=list.find(e=>/^af_start_trial$/i.test(e))||list.find(e=>/trial/i.test(e));if(t)el.value=t;}
+}
+function drawBids(){
+  const tl={}; D.bids.forEach(b=>(tl[b.grp+'|'+b.src.toLowerCase()]||(tl[b.grp+'|'+b.src.toLowerCase()]=[])).push(b));
+  Object.values(tl).forEach(a=>a.sort((x,y)=>x.start<y.start?-1:1).forEach((b,i)=>b.until=a[i+1]?addDays(a[i+1].start,-1):null));
+  const bs=[...D.bids].sort((a,b)=>a.grp+a.src<b.grp+b.src?-1:a.grp+a.src>b.grp+b.src?1:a.start<b.start?1:-1);
+  $('#bList').innerHTML=bs.length?bs.map(b=>{const u=D.bidUse[b.id]||{n:0,cost:0};return `<div class="pi"><div>${esc(b.grp)} · ${chBadge(fbKey(b.src))}<small>${fmtD(b.start)} – ${b.until?fmtD(b.until):'now'} · ${esc(b.ev)} · ${f0(u.n)} × ${fUsd2(b.bid)} = ${fUsd(u.cost)}</small></div><b>${fUsd2(b.bid)}</b><button data-del="${esc(b.id)}" title="Delete"><svg class="i" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg></button></div>`}).join(''):'<div class="none">No fixed bids yet.</div>';
+  $('#bList').querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{b.disabled=true;
+    try{const j=await call({action:'bid_delete',id:b.dataset.del});if(!EMBED){try{localStorage.setItem(CACHE_KEY,JSON.stringify(j))}catch(e){}}setData(j,false);drawBids();bidOptions();toast('Bid deleted');}
+    catch(e){b.disabled=false;toast('Could not delete: '+esc(e.message));}});
+}
+$('#bBid').onclick=()=>{if(!S.raw)return;$('#bStart').value=$('#bStart').value||(S.dataEnd||TODAY).slice(0,8)+'01';bidOptions();drawBids();$('#bmodal').classList.add('on')};
+$('#bGrp').onchange=bidChannels; $('#bSrc').onchange=bidEvents;
+$('#bClose').onclick=$('#bCancel').onclick=()=>$('#bmodal').classList.remove('on');
+$('#bmodal').onclick=e=>{if(e.target.id==='bmodal')$('#bmodal').classList.remove('on')};
+$('#bSave').onclick=async()=>{
+  const q={action:'bid_add',app_group:$('#bGrp').value,media_source:$('#bSrc').value,event:$('#bEv').value,start:$('#bStart').value,bid:String(+$('#bAmt').value)};
+  if(!q.app_group||!q.media_source)return toast('Pick an app group and a channel');
+  if(!q.event)return toast('Pick an event');
+  if(!isoDay(q.start))return toast('Pick a start date');
+  if(!(+q.bid>0))return toast('Enter a bid in dollars');
+  if(!url()||S.demo)return toast('Connect the sheet first: bids are saved there');
+  const b=$('#bSave');b.disabled=true;b.textContent='Saving…';
+  try{const j=await call(q);if(!EMBED){try{localStorage.setItem(CACHE_KEY,JSON.stringify(j))}catch(e){}}S.animate=true;setData(j,false);$('#bAmt').value='';drawBids();bidOptions();toast(`Bid added: ${fUsd2(+q.bid)} per ${esc(q.event)} on ${esc(q.media_source)} from ${fmtD(q.start)}`);}
+  catch(e){toast('Could not save: '+esc(e.message));}
+  b.disabled=false;b.textContent='Add bid';
 };
 $('#bSet').onclick=()=>{S.tab='sources';LS.set('yk_tab','sources');S.animate=true;render();window.scrollTo({top:0,behavior:'smooth'})};
 $('#sCancel').onclick=()=>$('#modal').classList.remove('on');
