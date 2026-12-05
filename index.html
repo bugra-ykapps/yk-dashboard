@@ -674,6 +674,14 @@ let _gid=0;
 const monday=d=>{const x=new Date(d+'T00:00:00Z');return addDays(d,-((x.getUTCDay()+6)%7));};
 /** period a day belongs to: the day, its Monday, or its month ("2026-11") */
 const pStart=d=>S.gran==='week'?monday(d):S.gran==='month'?String(d).slice(0,7):d;
+/** first and last day of the period a day belongs to */
+const pFirst=d=>S.gran==='month'?String(d).slice(0,8)+'01':pStart(d);
+const pLast=d=>{if(S.gran==='week')return addDays(monday(d),6);if(S.gran==='month'){const [y,m]=String(d).split('-').map(Number);return new Date(Date.UTC(y,m,0)).toISOString().slice(0,10)}return d};
+/** cohort tables take whole weeks / months: a period is in the window when its first day is, and is never cut at the
+ *  window's edges (a week with unfinished days stays empty until its youngest day has finished) */
+const inP=(d,a,b)=>pStart(d)>=pStart(a)&&pStart(d)<=pStart(b);
+/** the window end pulled back to the last period that has fully ended (daily: unchanged) */
+const fullTo=end=>pLast(end)<=end?end:addDays(pFirst(end),-1);
 const bucketOf=pStart;
 /** "day" | "week" | "month", for titles */
 const per=()=>S.gran==='day'?'day':S.gran;
@@ -904,7 +912,7 @@ function treeTable(el,id,cols,roots){
 function w0Model(){
   const w=win(), wa=S.chan==='all';
   const first=w.from==='0000'?(D.cohorts.map(r=>r.d).sort()[0]||S.end):w.from;
-  const dates=dayList(first,finishedTo(w.to));
+  const dates=dayList(pFirst(first),fullTo(finishedTo(w.to)));
   if(!D.cohorts.length||!dates.length) return null;
   const spendBy=ch=>{const m={};D.fact.filter(r=>ch==='all'?spendChans().includes(r.ch):r.ch===ch).forEach(r=>m[r.date]=(m[r.date]||0)+r.spend);return m};
   const revBy=ch=>{const m={};D.cohorts.filter(r=>r.ch===ch&&isFinite(r.w0)).forEach(r=>m[r.d]=(m[r.d]||0)+r.w0);return m};
@@ -1102,7 +1110,7 @@ function cohortRoasRows(){
   const by={};D.cohorts.filter(r=>r.ch===main).forEach(r=>{const o=by[r.d]||(by[r.d]={d:r.d,label:r.d,inst:0,spend:sp[r.d]||0});o.inst+=r.inst;RCOLS.forEach(([p])=>{o['r'+p]=(o['r'+p]===undefined?0:o['r'+p])+r.rv[p]})});
   // purchasers of each start day (trial start, or first purchase without a trial) and how many still renew
   const now=Date.now(); people().forEach(p=>{const o=by[p.start];if(!o||!p.pays.length)return;o.payers=(o.payers||0)+1;const st=statusAt(p,now);if(st.type==='sub'&&st.renewing)o.active=(o.active||0)+1;});
-  const days=Object.values(by).filter(r=>inR(r.d,w.from,w.to)).sort((a,b)=>a.d<b.d?1:-1);
+  const days=Object.values(by).filter(r=>inP(r.d,w.from,w.to)).sort((a,b)=>a.d<b.d?1:-1);
   return weekly(days,['inst','spend','payers','active',...RCOLS.map(([p])=>'r'+p)],RCOLS.map(([p])=>'r'+p));
 }
 /** LTV per install at D0, D3, W0…W4: each step adds the revenue gained since the previous point, per install,
@@ -1156,7 +1164,7 @@ VIEWS.retention.after=()=>{
   const sg=$('#segRet'); sg.innerHTML='<span class="thumb"></span>'+[['app','App open'],['pay','Purchase']].map(([v,l])=>`<button data-v="${v}" class="${retMode()===v?'on':''}">${l}</button>`).join('');
   sg.querySelectorAll('button').forEach(b=>b.onclick=()=>{if(S.retMode===b.dataset.v)return;S.retMode=b.dataset.v;LS.set('yk_ret',S.retMode);S.animate=true;render()});
   requestAnimationFrame(placeThumbs);
-  const base=(app?retAppRows():retPayRows()).filter(r=>inR(r.d,w.from,w.to)).sort((a,b)=>a.d<b.d?1:-1);
+  const base=(app?retAppRows():retPayRows()).filter(r=>inP(r.d,w.from,w.to)).sort((a,b)=>a.d<b.d?1:-1);
   const rows=weekly(base,['u',...COLS_.map(c=>c[0])],COLS_.map(c=>c[0]));
   const pct=(rs,k)=>{const x=rs.filter(r=>isFinite(r[k]));return x.length?div(sumK(x,k),sumK(x,'u')):NaN};
   heatT($('#r_tab'),{rows,first:(app?'Install ':'Trial ')+per(),fmt:fPct,
