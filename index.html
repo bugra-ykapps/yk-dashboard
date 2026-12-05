@@ -912,7 +912,7 @@ function treeTable(el,id,cols,roots){
 function w0Model(){
   const w=win(), wa=S.chan==='all';
   const first=w.from==='0000'?(D.cohorts.map(r=>r.d).sort()[0]||S.end):w.from;
-  const dates=dayList(pFirst(first),fullTo(finishedTo(w.to)));
+  const dates=dayList(pFirst(first),finishedTo(w.to));
   if(!D.cohorts.length||!dates.length) return null;
   const spendBy=ch=>{const m={};D.fact.filter(r=>ch==='all'?spendChans().includes(r.ch):r.ch===ch).forEach(r=>m[r.date]=(m[r.date]||0)+r.spend);return m};
   const revBy=ch=>{const m={};D.cohorts.filter(r=>r.ch===ch&&isFinite(r.w0)).forEach(r=>m[r.d]=(m[r.d]||0)+r.w0);return m};
@@ -1095,6 +1095,17 @@ function heatT(el,{rows,first='Install date',pre=[],cols,fmt,scale,tot}){
   el.innerHTML=`<div class="tablewrap"><table class="heat"><thead><tr><th>${first}</th>${pre.map(p=>`<th class="pre">${p.label}</th>`).join('')}${cols.map(c=>`<th>${c.label}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr><td>${fmtD(r.label)}</td>${pre.map(p=>`<td class="pre">${p.fmt(p.get(r))}</td>`).join('')}${cols.map(c=>td(c.get(r),r.label,c)).join('')}</tr>`).join('')}</tbody>${tot?`<tfoot><tr><td>${tot.label||'Total'}</td>${pre.map(p=>`<td class="pre">${p.tot?p.fmt(p.tot(rows)):''}</td>`).join('')}${cols.map(c=>{const v=c.tot?c.tot(rows):NaN;return `<td>${isFinite(v)?fmt(v):''}</td>`}).join('')}</tr></tfoot>`:''}</table></div>`;
   el.querySelectorAll('[data-t]').forEach(n=>{n.onmousemove=e=>showTip(e,n.dataset.t);n.onmouseleave=hideTip});
 }
+/** cohort periods that never wait for the whole week / month: each column sums only the days that have reached it,
+ *  and keeps those same days' denominator (spend, users) in _d<col>. Day rows stay in _days (for the Total row). */
+function cohortWeeks(rows,sumKeys,cols,den){
+  const m=new Map();
+  rows.forEach(r=>{const k=pStart(r.d);let o=m.get(k);
+    if(!o){o={d:k,label:k,_days:[]};sumKeys.forEach(f=>o[f]=0);cols.forEach(c=>{o[c]=NaN;o['_d'+c]=0});m.set(k,o)}
+    o._days.push(r); sumKeys.forEach(f=>{if(isFinite(r[f]))o[f]+=r[f]});
+    cols.forEach(c=>{if(isFinite(r[c])){o[c]=(isFinite(o[c])?o[c]:0)+r[c];o['_d'+c]+=(+r[den]||0)}})});
+  return [...m.values()];
+}
+const daysOf=rs=>rs.flatMap(r=>r._days||[r]);
 /** group day rows into Monday weeks: sums numeric fields; a field is blank for the week if any day is blank (unfinished) */
 function weekly(rows,numKeys,strictKeys){
   if(S.gran==='day')return rows;
@@ -1111,7 +1122,7 @@ function cohortRoasRows(){
   // purchasers of each start day (trial start, or first purchase without a trial) and how many still renew
   const now=Date.now(); people().forEach(p=>{const o=by[p.start];if(!o||!p.pays.length)return;o.payers=(o.payers||0)+1;const st=statusAt(p,now);if(st.type==='sub'&&st.renewing)o.active=(o.active||0)+1;});
   const days=Object.values(by).filter(r=>inP(r.d,w.from,w.to)).sort((a,b)=>a.d<b.d?1:-1);
-  return weekly(days,['inst','spend','payers','active',...RCOLS.map(([p])=>'r'+p)],RCOLS.map(([p])=>'r'+p));
+  return cohortWeeks(days,['inst','spend','payers','active'],RCOLS.map(([p])=>'r'+p),'spend');
 }
 /** LTV per install at D0, D3, W0…W4: each step adds the revenue gained since the previous point, per install,
  *  measured on the cohorts that have finished that step (so the curve never dips when young cohorts drop out) */
@@ -1121,19 +1132,18 @@ function ltvCurve(rows){let v=NaN;return RCOLS.map(([p],k)=>{
   v+=div(e.reduce((s,r)=>s+r.rv[p]-r.rv[q],0),sumK(e,'inst'))||0;return v;});}
 function renderCohortRoas(el){
   const rows=cohortRoasRows();
-  const tr=(rs,p)=>{const x=rs.filter(r=>isFinite(r['r'+p])&&r.spend>0);return x.length?div(sumK(x,'r'+p),sumK(x,'spend')):NaN};
-  // Total row, chain-linked: W0 over every finished cohort, then each step grows by what the cohorts that reached both
-  // points gained between them (so a column never mixes in a different set of cohorts than the one before it)
+  // Total row, chain-linked over install days: W0 over every day that has it, then each step grows by what the days
+  // that reached both points gained between them (so a column never mixes in a different set of days than the one before)
   const PS=RCOLS.slice(2).map(([p])=>p), memo=new WeakMap();
-  const chain=rs=>{if(memo.has(rs))return memo.get(rs);let v=NaN;const out=PS.map((p,k)=>{
-    if(k===0)return v=tr(rs,p);
-    const q=PS[k-1],x=rs.filter(r=>r.spend>0&&isFinite(r['r'+p])&&isFinite(r['r'+q]));if(!x.length||!isFinite(v))return v=NaN;
+  const chain=w=>{if(memo.has(w))return memo.get(w);const rs=daysOf(w);let v=NaN;const out=PS.map((p,k)=>{
+    if(k===0){const x=rs.filter(r=>isFinite(r['r'+p]));return v=x.length?div(sumK(x,'r'+p),sumK(x,'spend')):NaN;}
+    const q=PS[k-1],x=rs.filter(r=>isFinite(r['r'+p])&&isFinite(r['r'+q]));if(!x.length||!isFinite(v))return v=NaN;
     const a=sumK(x,'r'+q),b=sumK(x,'r'+p);return v=a>0?v*b/a:v+div(b-a,sumK(x,'spend'));});
-    memo.set(rs,out);return out;};
+    memo.set(w,out);return out;};
   heatT(el,{rows,first:'Install '+per(),fmt:fX,scale:1.2,
     pre:[{label:'Installs',get:r=>r.inst,fmt:fK,tot:rs=>sumK(rs,'inst')},{label:'Spend',get:r=>r.spend,fmt:fUsd,tot:rs=>sumK(rs,'spend')},
       {label:'Subscribed',get:r=>r,fmt:r=>r.payers?`${f0(r.active||0)} <small class="pc">(${fX(div(r.active||0,r.payers))})</small>`:'–',tot:rs=>({active:sumK(rs,'active'),payers:sumK(rs,'payers')})}],
-    cols:RCOLS.slice(2).map(([p,l],k)=>({label:l,get:r=>!isFinite(r['r'+p])?NaN:r.spend>0?r['r'+p]/r.spend:'nospend',tot:rs=>chain(rs)[k]})),tot:{label:'Total'}});
+    cols:RCOLS.slice(2).map(([p,l],k)=>({label:l,get:r=>!isFinite(r['r'+p])?NaN:r['_dr'+p]>0?r['r'+p]/r['_dr'+p]:'nospend',tot:rs=>chain(rs)[k]})),tot:{label:'Total'}});
 }
 
 /* ============================================================ Retention */
@@ -1173,10 +1183,10 @@ VIEWS.retention.after=()=>{
   sg.querySelectorAll('button').forEach(b=>b.onclick=()=>{if(S.retMode===b.dataset.v)return;S.retMode=b.dataset.v;LS.set('yk_ret',S.retMode);S.animate=true;render()});
   requestAnimationFrame(placeThumbs);
   const base=(app?retAppRows():retPayRows()).filter(r=>inP(r.d,w.from,w.to)).sort((a,b)=>a.d<b.d?1:-1);
-  const rows=weekly(base,['u',...COLS_.map(c=>c[0])],COLS_.map(c=>c[0]));
-  const pct=(rs,k)=>{const x=rs.filter(r=>isFinite(r[k]));return x.length?div(sumK(x,k),sumK(x,'u')):NaN};
+  const rows=cohortWeeks(base,['u'],COLS_.map(c=>c[0]),'u');
+  const pct=(rs,k)=>{const x=daysOf(rs).filter(r=>isFinite(r[k]));return x.length?div(sumK(x,k),sumK(x,'u')):NaN};
   heatT($('#r_tab'),{rows,first:(app?'Install ':'Trial ')+per(),fmt:fPct,
-    pre:[{label:app?'Users':'Trial starters',get:r=>r.u,fmt:fK,tot:rs=>sumK(rs,'u')}],cols:COLS_.map(([k,l])=>({label:l,get:r=>isFinite(r[k])&&r.u>0?r[k]/r.u:NaN,tot:rs=>pct(rs,k)})),tot:{label:'Total'}});
+    pre:[{label:app?'Users':'Trial starters',get:r=>r.u,fmt:fK,tot:rs=>sumK(rs,'u')}],cols:COLS_.map(([k,l])=>({label:l,get:r=>isFinite(r[k])&&r['_d'+k]>0?r[k]/r['_d'+k]:NaN,tot:rs=>pct(rs,k)})),tot:{label:'Total'}});
   timeChart($('#'+(app?'r_curve':'r_curvep')),{dates:COLS_.map(c=>c[1]),type:'area',fmt:fPct,noBucket:true,series:[{name:'Retention',color:'var(--c1)',values:COLS_.map(([k])=>pct(base,k))}]});
   const osRows=['ios','android'].map(o=>{const rs=(app?retAppRows(r=>r.os===o):retPayRows(p=>p.os===o)).filter(r=>inR(r.d,w.from,w.to));const x={label:o==='ios'?'iOS':'Android',u:sumK(rs,'u')};COLS_.forEach(([k])=>x[k]=pct(rs,k));return x}).filter(r=>r.u>0);
   heatT($('#r_os'),{rows:osRows,first:'OS',fmt:fPct,pre:[{label:app?'Users':'Trial starters',get:r=>r.u,fmt:fK}],cols:COLS_.map(([k,l])=>({label:l,get:r=>r[k]}))});
