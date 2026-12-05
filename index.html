@@ -1122,10 +1122,18 @@ function ltvCurve(rows){let v=NaN;return RCOLS.map(([p],k)=>{
 function renderCohortRoas(el){
   const rows=cohortRoasRows();
   const tr=(rs,p)=>{const x=rs.filter(r=>isFinite(r['r'+p])&&r.spend>0);return x.length?div(sumK(x,'r'+p),sumK(x,'spend')):NaN};
+  // Total row, chain-linked: W0 over every finished cohort, then each step grows by what the cohorts that reached both
+  // points gained between them (so a column never mixes in a different set of cohorts than the one before it)
+  const PS=RCOLS.slice(2).map(([p])=>p), memo=new WeakMap();
+  const chain=rs=>{if(memo.has(rs))return memo.get(rs);let v=NaN;const out=PS.map((p,k)=>{
+    if(k===0)return v=tr(rs,p);
+    const q=PS[k-1],x=rs.filter(r=>r.spend>0&&isFinite(r['r'+p])&&isFinite(r['r'+q]));if(!x.length||!isFinite(v))return v=NaN;
+    const a=sumK(x,'r'+q),b=sumK(x,'r'+p);return v=a>0?v*b/a:v+div(b-a,sumK(x,'spend'));});
+    memo.set(rs,out);return out;};
   heatT(el,{rows,first:'Install '+per(),fmt:fX,scale:1.2,
     pre:[{label:'Installs',get:r=>r.inst,fmt:fK,tot:rs=>sumK(rs,'inst')},{label:'Spend',get:r=>r.spend,fmt:fUsd,tot:rs=>sumK(rs,'spend')},
       {label:'Subscribed',get:r=>r,fmt:r=>r.payers?`${f0(r.active||0)} <small class="pc">(${fX(div(r.active||0,r.payers))})</small>`:'–',tot:rs=>({active:sumK(rs,'active'),payers:sumK(rs,'payers')})}],
-    cols:RCOLS.slice(2).map(([p,l])=>({label:l,get:r=>!isFinite(r['r'+p])?NaN:r.spend>0?r['r'+p]/r.spend:'nospend',tot:rs=>tr(rs,p)})),tot:{label:'Total'}});
+    cols:RCOLS.slice(2).map(([p,l],k)=>({label:l,get:r=>!isFinite(r['r'+p])?NaN:r.spend>0?r['r'+p]/r.spend:'nospend',tot:rs=>chain(rs)[k]})),tot:{label:'Total'}});
 }
 
 /* ============================================================ Retention */
