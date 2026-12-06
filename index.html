@@ -203,7 +203,12 @@ tfoot td{font-weight:600;background:var(--card);position:sticky;bottom:0;border-
 .card .tablewrap{box-shadow:none;background:transparent;border-radius:0;margin:0 -24px -22px;max-height:640px}
 .card .tablewrap thead th,.card .tablewrap tfoot td{background:var(--card)}
 .card .search{box-shadow:none;background-color:var(--card-2)}
-.tbar{display:flex;justify-content:space-between;gap:10px;align-items:center;margin:0 0 12px}
+.tbar{display:flex;justify-content:flex-end;gap:10px;align-items:center;margin:0 0 12px}
+/* search in the heading: title on the left, search on the right, table right below */
+h2.hasS{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.card .hd.hasS{align-items:center;flex-wrap:nowrap}
+.hsearch{width:240px;flex:0 1 240px;min-width:0;font:400 13px Inter,sans-serif;letter-spacing:0;padding-top:9px;padding-bottom:9px}
+h2.hasS .hsearch{background-color:var(--card)}
 .search{border:0;background:var(--card);box-shadow:var(--shadow);border-radius:999px;padding:10px 16px 10px 38px;width:280px;max-width:100%;font-size:13px;
   background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' fill='none' stroke='%23999' stroke-width='1.8' stroke-linecap='round'%3E%3Ccircle cx='6' cy='6' r='4.5'/%3E%3Cpath d='M9.5 9.5 13 13'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:15px center}
 .search:focus{outline:2px solid var(--ink);outline-offset:1px}
@@ -358,6 +363,7 @@ table.heat{border-spacing:4px;font-size:12.5px}
   .tools.open>*{animation:rise .3s var(--ease) both}
   /* phone: compact tables, no ID columns */
   .mhide{display:none}.mtot{display:inline}
+  .hsearch{width:150px;flex-basis:150px;font-size:12px}
   table,table.heat,thead th,.heat th,tr.tree.l2 td,td code,.heat tfoot td:first-child,.heat small.pc{font-size:9px}
   th,td{padding:7px 6px}thead th{padding-top:10px}
   table.heat{border-spacing:2px}.heat th{padding:8px 4px 6px}.heat td{padding:6px 4px;min-width:34px;border-radius:6px}
@@ -798,6 +804,18 @@ function heat(el,{rows,cols,get,fmt,scale}){
   el.querySelectorAll('[data-t]').forEach(n=>{n.onmousemove=e=>showTip(e,n.dataset.t);n.onmouseleave=hideTip});
 }
 /** sortable table. cols:[{k,label,fmt,txt}] */
+/** search box for a table, placed on the right of the heading just above it (card header or section h2). It stays in
+ *  place while the table re-renders, so typing keeps focus. Returns false when there is no heading to sit in. */
+function searchBox(el,id,redo){
+  const p=el.previousElementSibling, host=p&&(p.tagName==='H2'||p.classList.contains('hd'))?p:null;
+  if(!host)return false;
+  host.classList.add('hasS');
+  let inp=host.querySelector('input[data-sfor="'+id+'"]');
+  if(!inp){inp=document.createElement('input');inp.className='search hsearch';inp.placeholder='Search…';inp.dataset.sfor=id;host.appendChild(inp);}
+  if(document.activeElement!==inp)inp.value=S.search[id]||'';
+  inp.oninput=()=>{S.search[id]=inp.value;redo()};
+  return true;
+}
 /** ID columns are hidden on phones */
 const mh=c=>c.mhide||c.label==='ID'?' mhide':'';
 function table(el,id,cols,rows,{search=true,total=true,limit=300,totalLabel='Total'}={}){
@@ -805,7 +823,8 @@ function table(el,id,cols,rows,{search=true,total=true,limit=300,totalLabel='Tot
   let data=rows.filter(r=>!q||cols.some(c=>c.txt&&String(r[c.k]).toLowerCase().includes(q)));
   data.sort((a,b)=>{const x=a[st.k],y=b[st.k]; const r=(typeof x==='string')?String(x).localeCompare(y):((isFinite(x)?x:-Infinity)-(isFinite(y)?y:-Infinity)); return st.asc?r:-r});
   const shown=data.slice(0,limit);
-  el.innerHTML=(search?`<div class="tbar"><input class="search" placeholder="Search…" value="${esc(S.search[id]||'')}" data-s><span class="sub">${data.length} rows${data.length>limit?` (top ${limit})`:''}</span></div>`:'')+
+  const inHead=search&&searchBox(el,id,()=>table(el,id,cols,rows,{search,total,limit,totalLabel}));
+  el.innerHTML=(search&&!inHead?`<div class="tbar"><input class="search" placeholder="Search…" value="${esc(S.search[id]||'')}" data-s></div>`:'')+
    `<div class="tablewrap"><table><thead><tr>${cols.map(c=>`<th class="${c.txt?'txt':''} ${st.k===c.k?'sorted'+(st.asc?' asc':''):''}${mh(c)}" data-k="${c.k}">${c.label}</th>`).join('')}</tr></thead><tbody>${shown.map(r=>`<tr>${cols.map(c=>`<td class="${c.txt?'txt name':''}${c.left?' l':''}${mh(c)}" ${c.txt&&!isoDay(r[c.k])?`title="${esc(r[c.k])}"`:''}>${c.html?c.html(r):c.txt?esc(fmtD(r[c.k])):(c.fmt||f0)(r[c.k])}</td>`).join('')}</tr>`).join('')||`<tr><td colspan="${cols.length}" class="empty">No rows</td></tr>`}</tbody>${total&&data.length?`<tfoot><tr>${cols.map((c,i)=>`<td class="${c.txt?'txt':''}${mh(c)}">${i===0?totalLabel:c.tot?c.fmt(c.tot(data)):i===1&&mh(cols[0])?`<span class="mtot">${totalLabel}</span>`:''}</td>`).join('')}</tr></tfoot>`:''}</table></div>`;
   el.querySelectorAll('th').forEach(th=>th.onclick=()=>{const k=th.dataset.k; st.asc=st.k===k?!st.asc:false; st.k=k; table(el,id,cols,rows,{search,total,limit,totalLabel})});
   const inp=el.querySelector('[data-s]'); if(inp)inp.oninput=()=>{S.search[id]=inp.value; const p=inp.selectionStart; table(el,id,cols,rows,{search,total,limit,totalLabel}); const n=el.querySelector('[data-s]'); n.focus(); n.setSelectionRange(p,p)};
@@ -929,12 +948,13 @@ function treeTable(el,id,cols,roots){
     if(has&&on)[...n.kids].sort(cmp).forEach(k=>walk(k,depth+1,path+'/'+n.row.name));};
   top.forEach(n=>walk(n,0,''));
   const data=top.map(n=>n.row);
-  el.innerHTML=`<div class="tbar"><input class="search" placeholder="Search…" value="${esc(S.search[id]||'')}" data-s><span class="sub">${top.length} campaigns</span></div>`+
+  const inHead=searchBox(el,id,()=>treeTable(el,id,cols,roots));
+  el.innerHTML=(inHead?'':`<div class="tbar"><input class="search" placeholder="Search…" value="${esc(S.search[id]||'')}" data-s></div>`)+
    `<div class="tablewrap"><table><thead><tr>${cols.map(c=>`<th class="${c.txt?'txt':''} ${st.k===c.k?'sorted'+(st.asc?' asc':''):''}" data-k="${c.k}">${c.label}</th>`).join('')}</tr></thead><tbody>${body||`<tr><td colspan="${cols.length}" class="empty">No rows</td></tr>`}</tbody>${data.length?`<tfoot><tr>${cols.map((c,i)=>`<td class="${c.txt?'txt':''}">${i===0?'Total':c.tot?c.fmt(c.tot(data)):''}</td>`).join('')}</tr></tfoot>`:''}</table></div>`;
   const again=()=>treeTable(el,id,cols,roots);
   el.querySelectorAll('th').forEach(th=>th.onclick=()=>{const k=th.dataset.k;st.asc=st.k===k?!st.asc:false;st.k=k;again()});
   el.querySelectorAll('[data-o]').forEach(b=>{const row=b.closest('tr');row.style.cursor='pointer';row.onclick=()=>{const k=b.dataset.o;open.has(k)?open.delete(k):open.add(k);again()}});
-  const inp=el.querySelector('[data-s]');inp.oninput=()=>{S.search[id]=inp.value;const p=inp.selectionStart;again();const x=el.querySelector('[data-s]');x.focus();x.setSelectionRange(p,p)};
+  const inp=el.querySelector('[data-s]');if(inp)inp.oninput=()=>{S.search[id]=inp.value;const p=inp.selectionStart;again();const x=el.querySelector('[data-s]');x.focus();x.setSelectionRange(p,p)};
 }
 /* ---- W0 ROAS by install day (or install week): W0 revenue of those installs ÷ ad spend on those days */
 function w0Model(){
