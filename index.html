@@ -603,6 +603,8 @@ function build(){
   const all=[...fact.map(r=>r.date),...D.ph.map(r=>r.date),...D.adapty.map(r=>r.date),...af.map(r=>r.date)].sort();
   S.dataEnd = all.length?all[all.length-1]:TODAY;
   // "Only finished cohorts": the window ends at the last finished install day (today − 4)
+  const w0Last=D.cohorts.filter(r=>r.ch==='all'&&isFinite(r.w0)).map(r=>r.d).sort().pop();
+  CUTOFF = w0Last&&w0Last<CUTOFF_RULE ? w0Last : CUTOFF_RULE;
   S.end = S.finished && S.dataEnd>CUTOFF ? CUTOFF : S.dataEnd;
   // first day with data = first day Adapty has any non-zero value (fallback: earliest spend/install day)
   const firstAct=D.adapty.filter(r=>r.v>0).map(r=>r.date).sort()[0]||fact.filter(r=>r.spend>0||r.inst>0).map(r=>r.date).sort()[0];
@@ -613,7 +615,10 @@ const addDays=(s,n)=>{const d=new Date(s+'T00:00:00Z');d.setUTCDate(d.getUTCDate
    Today and the 3 days before are unfinished and never enter a ROAS. */
 const MATURE_DAYS=4;
 const TODAY=(()=>{const d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)})();
-const CUTOFF=addDays(TODAY,-MATURE_DAYS);
+const CUTOFF_RULE=addDays(TODAY,-MATURE_DAYS);
+/** last finished install day: today − 4, or earlier when the newest Adapty cohorts were pulled before they finished
+ *  (spend of a day whose W0 is not in yet must never be divided into a W0 ROAS). Set in build(). */
+let CUTOFF=CUTOFF_RULE;
 const finishedTo=to=>to<CUTOFF?to:CUTOFF;
 const cohSum=(pred,from,to,k='w0')=>D.cohorts.filter(r=>pred(r)&&inR(r.d,from,finishedTo(to))&&isFinite(r[k])).reduce((s,r)=>s+r[k],0);
 /** W0 revenue of finished cohorts in [from,to]: 'all' = every install (blended), or one channel (attributed) */
@@ -936,14 +941,16 @@ VIEWS.campaigns.after=()=>{
     {key:r=>r.set||null,seed:rs=>({ch:rs[0].ch,name:rs[0].set,lvl:1})},
     {key:r=>r.adId||r.ad||null,seed:rs=>({ch:rs[0].ch,name:rs[0].ad||rs[0].adId,lvl:2})}]);
   tree.forEach(n=>{n.row.w0=campW0(n.row,w.from,w.to);n.row.w0roas=div(n.row.w0,n.row.spendF)});
+  // campaigns only carry the revenue Adapty can tie to them; the total is every install's W0 (organic included)
+  const allW0=w0Rev('all',w.from,w.to);
   // trials come from AppsFlyer at campaign level only: ad sets and creatives show none rather than 0
   // (Google installs too, since they now come from AppsFlyer at campaign level)
   const noTr=n=>n.kids.forEach(k=>{Object.assign(k.row,{trial:NaN,cpt:NaN,i2t:NaN},k.row.ch==='google'?{inst:NaN,cpi:NaN}:{});noTr(k)}); tree.forEach(noTr);
   treeTable($('#t_camp'),'camp',metricCols([{k:'name',label:'Campaign › Ad set › Creative',txt:true,html:r=>r.lvl===0?chBadge(r.ch).replace(/>[^<>]*$/,'>')+esc(r.name):esc(r.name)}]).concat([
-    {k:'w0',label:'W0 revenue',fmt:fUsd,tot:d=>sumK(d.filter(r=>isFinite(r.w0)),'w0')},{k:'w0roas',label:'W0 ROAS',fmt:fX,tot:d=>{const x=d.filter(r=>isFinite(r.w0));return div(sumK(x,'w0'),sumK(x,'spendF'))}}]),tree);
+    {k:'w0',label:'W0 revenue',fmt:fUsd,tot:()=>allW0},{k:'w0roas',label:'W0 ROAS',fmt:fX,tot:d=>div(allW0,sumK(d,'spendF'))}]),tree,{totalLabel:'Total (w/ Organic)'});
 };
 /** expandable table: campaign rows open into ad sets, ad sets into creatives. Sorting applies inside every level. */
-function treeTable(el,id,cols,roots){
+function treeTable(el,id,cols,roots,{totalLabel='Total'}={}){
   const st=S.sort[id]||(S.sort[id]={k:'spend',asc:false}), q=(S.search[id]||'').toLowerCase(), open=S.open||(S.open=new Set());
   const cmp=(a,b)=>{const x=a.row[st.k],y=b.row[st.k];const r=typeof x==='string'?String(x).localeCompare(y):((isFinite(x)?x:-Infinity)-(isFinite(y)?y:-Infinity));return st.asc?r:-r};
   const match=n=>!q||String(n.row.name).toLowerCase().includes(q)||n.kids.some(match);
@@ -954,10 +961,10 @@ function treeTable(el,id,cols,roots){
     if(has&&on)[...n.kids].sort(cmp).forEach(k=>walk(k,depth+1,path+'/'+n.row.name));};
   top.forEach(n=>walk(n,0,''));
   const data=top.map(n=>n.row);
-  const inHead=searchBox(el,id,()=>treeTable(el,id,cols,roots));
+  const inHead=searchBox(el,id,()=>treeTable(el,id,cols,roots,{totalLabel}));
   el.innerHTML=(inHead?'':`<div class="tbar"><input class="search" placeholder="Search…" value="${esc(S.search[id]||'')}" data-s></div>`)+
-   `<div class="tablewrap"><table><thead><tr>${cols.map(c=>`<th class="${c.txt?'txt':''} ${st.k===c.k?'sorted'+(st.asc?' asc':''):''}" data-k="${c.k}">${c.label}</th>`).join('')}</tr></thead><tbody>${body||`<tr><td colspan="${cols.length}" class="empty">No rows</td></tr>`}</tbody>${data.length?`<tfoot><tr>${cols.map((c,i)=>`<td class="${c.txt?'txt':''}">${i===0?'Total':c.tot?c.fmt(c.tot(data)):''}</td>`).join('')}</tr></tfoot>`:''}</table></div>`;
-  const again=()=>treeTable(el,id,cols,roots);
+   `<div class="tablewrap"><table><thead><tr>${cols.map(c=>`<th class="${c.txt?'txt':''} ${st.k===c.k?'sorted'+(st.asc?' asc':''):''}" data-k="${c.k}">${c.label}</th>`).join('')}</tr></thead><tbody>${body||`<tr><td colspan="${cols.length}" class="empty">No rows</td></tr>`}</tbody>${data.length?`<tfoot><tr>${cols.map((c,i)=>`<td class="${c.txt?'txt':''}">${i===0?totalLabel:c.tot?c.fmt(c.tot(data)):''}</td>`).join('')}</tr></tfoot>`:''}</table></div>`;
+  const again=()=>treeTable(el,id,cols,roots,{totalLabel});
   el.querySelectorAll('th').forEach(th=>th.onclick=()=>{const k=th.dataset.k;st.asc=st.k===k?!st.asc:false;st.k=k;again()});
   el.querySelectorAll('[data-o]').forEach(b=>{const row=b.closest('tr');row.style.cursor='pointer';row.onclick=()=>{const k=b.dataset.o;open.has(k)?open.delete(k):open.add(k);again()}});
   const inp=el.querySelector('[data-s]');if(inp)inp.oninput=()=>{S.search[id]=inp.value;const p=inp.selectionStart;again();const x=el.querySelector('[data-s]');x.focus();x.setSelectionRange(p,p)};
