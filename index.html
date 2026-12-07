@@ -516,7 +516,7 @@ function build(){
   // unified daily fact: date, channel, app, campaign, adset, ad, spend, impr, clicks, installs, trials
   const fact=[];
   (T.meta_ads_daily||[]).filter(ok).forEach(r=>fact.push({date:String(r.date),ch:'meta',os:osFromName(r.campaign)||osFromName(r.adset),app:r.app,camp:r.campaign,campId:r.campaign_id,set:r.adset,adId:r.ad_id,ad:r.ad,spend:n(r.spend),impr:n(r.impressions),clk:n(r.clicks),inst:n(r.installs),trial:n(r.trials),v3:n(r.video_3s),v100:n(r.video_p100)}));
-  (T.google_ads_daily||[]).filter(ok).forEach(r=>fact.push({date:String(r.date),ch:'google',os:String(r.os||'')||osFromName(r.campaign),app:r.app,camp:r.campaign,campId:r.campaign_id,set:r.adgroup,spend:n(r.spend),impr:n(r.impressions),clk:n(r.clicks),inst:n(r.conversions),trial:0}));
+  (T.google_ads_daily||[]).filter(ok).forEach(r=>fact.push({date:String(r.date),ch:'google',os:String(r.os||'')||osFromName(r.campaign),app:r.app,camp:r.campaign,campId:r.campaign_id,set:r.adgroup,spend:n(r.spend),impr:n(r.impressions),clk:n(r.clicks),inst:0,trial:0}));
   const af=(T.appsflyer_daily||[]).filter(ok).map(r=>({date:String(r.date),app:r.app,os:osOfAppId(r.app_id),ch:classify(r.media_source),src:r.media_source,camp:r.campaign,spend:n(r.cost),impr:n(r.impressions),clk:n(r.clicks),inst:n(r.installs),rev:n(r.revenue),trial:n(r.trials),paid:n(r.purchases)}));
   // Apple Search Ads: its own API when connected (real spend); otherwise AppsFlyer's view (installs, little or no cost)
   const asa=(T.asa_daily||[]).filter(ok);
@@ -547,9 +547,11 @@ function build(){
   fact.forEach(r=>{r.trial=0});
   const ckey=s=>String(s||'').toLowerCase().replace(/_ios(?=_|$)/g,'').trim();
   const campByKey={}; fact.forEach(r=>{campByKey[r.ch+'|'+ckey(r.camp)]=r.camp; if(r.campId)campByKey[r.ch+'|'+String(r.campId)]=r.camp;});
-  af.filter(r=>r.trial>0&&r.ch!=='other').forEach(r=>{const c=String(r.camp||'');
+  // Google installs come from AppsFlyer too: Google Ads "conversions" counts every conversion action of the
+  // campaign (about 3× AppsFlyer's installs in Nov 2026), while Meta's and ASA's own install counts match AppsFlyer.
+  af.filter(r=>r.ch!=='other'&&(r.trial>0||(r.ch==='google'&&r.inst>0))).forEach(r=>{const c=String(r.camp||'');
     const camp=campByKey[r.ch+'|'+c]||campByKey[r.ch+'|'+ckey(c)]||(c&&c!=='None'?c:'(no campaign)');
-    fact.push({date:r.date,ch:r.ch,os:r.os,app:r.app,camp,set:'',spend:0,impr:0,clk:0,inst:0,trial:r.trial});});
+    fact.push({date:r.date,ch:r.ch,os:r.os,app:r.app,camp,set:'',spend:0,impr:0,clk:0,inst:r.ch==='google'?r.inst:0,trial:r.trial});});
   // Install-date cohorts (Adapty, net revenue). w0 is blank until the cohort is finished.
   const blank=v=>v===''||v===null||v===undefined;
   const nv=v=>blank(v)?NaN:n(v);
@@ -831,14 +833,17 @@ function table(el,id,cols,rows,{search=true,total=true,limit=300,totalLabel='Tot
 }
 const metricCols=(extra=[])=>[...extra,
   {k:'spend',label:'Spend',fmt:fUsd,tot:d=>sumK(d,'spend')},{k:'impr',label:'Impr.',fmt:fK,tot:d=>sumK(d,'impr')},{k:'clk',label:'Clicks',fmt:fK,tot:d=>sumK(d,'clk')},
-  {k:'ctr',label:'CTR',fmt:fPct,tot:d=>div(sumK(d,'clk'),sumK(d,'impr'))},{k:'cpm',label:'CPM',fmt:fUsd2,tot:d=>div(sumK(d,'spend')*1000,sumK(d,'impr'))},
+  {k:'ctr',label:'CTR',fmt:fPct,tot:d=>div(sumK(d,'clkI'),sumK(d,'impr'))},{k:'cpm',label:'CPM',fmt:fUsd2,tot:d=>div(sumK(d,'spendI')*1000,sumK(d,'impr'))},
   {k:'inst',label:'Installs',fmt:fK,tot:d=>sumK(d,'inst')},{k:'cpi',label:'CPI',fmt:fUsd2,tot:d=>div(sumK(d,'spend'),sumK(d,'inst'))},
   {k:'trial',label:'Trials',fmt:fK,tot:d=>sumK(d,'trial')},{k:'cpt',label:'CPT',fmt:fUsd2,tot:d=>div(sumK(d,'spend'),sumK(d,'trial'))},
   {k:'i2t',label:'Install→Trial',fmt:fPct,tot:d=>div(sumK(d,'trial'),sumK(d,'inst'))}];
 const sumK=(d,k)=>d.reduce((s,r)=>s+(r[k]||0),0);
 function groupBy(rows,keyFn,seed){
-  const m=new Map(); rows.forEach(r=>{const k=keyFn(r); let o=m.get(k); if(!o){o={...seed(r),spend:0,spendF:0,impr:0,clk:0,inst:0,trial:0,v3:0,v100:0};m.set(k,o)} for(const f of ['spend','impr','clk','inst','trial','v3','v100'])o[f]+=r[f]||0; if(r.date<=CUTOFF)o.spendF+=r.spend||0;});
-  return [...m.values()].map(o=>({...o,ctr:div(o.clk,o.impr),cpm:div(o.spend*1000,o.impr),cpi:div(o.spend,o.inst),cpt:div(o.spend,o.trial),i2t:div(o.trial,o.inst),cpc:div(o.spend,o.clk)}));
+  // CTR and CPM only use rows that report impressions: fixed-bid channels (clicks from AppsFlyer, no impressions)
+  // would otherwise push CTR past 100% and put their spend into CPM. Promotion credits still lower CPM.
+  const m=new Map(); rows.forEach(r=>{const k=keyFn(r); let o=m.get(k); if(!o){o={...seed(r),spend:0,spendF:0,impr:0,clk:0,clkI:0,spendI:0,inst:0,trial:0,v3:0,v100:0};m.set(k,o)} for(const f of ['spend','impr','clk','inst','trial','v3','v100'])o[f]+=r[f]||0; if(r.date<=CUTOFF)o.spendF+=r.spend||0;
+    if(r.impr>0){o.clkI+=r.clk||0;o.spendI+=r.spend||0}else if(r.promo)o.spendI+=r.spend||0;});
+  return [...m.values()].map(o=>({...o,ctr:div(o.clkI,o.impr),cpm:div(o.spendI*1000,o.impr),cpi:div(o.spend,o.inst),cpt:div(o.spend,o.trial),i2t:div(o.trial,o.inst),cpc:div(o.spend,o.clk)}));
 }
 const chBadge=ch=>`<span class="dot" style="background:${CH[ch]?.color}"></span>${CH[ch]?.name||ch}`;
 const dayList=(a,b)=>{const o=[];for(let d=a;d<=b;d=addDays(d,1))o.push(d);return o};
@@ -932,7 +937,8 @@ VIEWS.campaigns.after=()=>{
     {key:r=>r.adId||r.ad||null,seed:rs=>({ch:rs[0].ch,name:rs[0].ad||rs[0].adId,lvl:2})}]);
   tree.forEach(n=>{n.row.w0=campW0(n.row,w.from,w.to);n.row.w0roas=div(n.row.w0,n.row.spendF)});
   // trials come from AppsFlyer at campaign level only: ad sets and creatives show none rather than 0
-  const noTr=n=>n.kids.forEach(k=>{Object.assign(k.row,{trial:NaN,cpt:NaN,i2t:NaN});noTr(k)}); tree.forEach(noTr);
+  // (Google installs too, since they now come from AppsFlyer at campaign level)
+  const noTr=n=>n.kids.forEach(k=>{Object.assign(k.row,{trial:NaN,cpt:NaN,i2t:NaN},k.row.ch==='google'?{inst:NaN,cpi:NaN}:{});noTr(k)}); tree.forEach(noTr);
   treeTable($('#t_camp'),'camp',metricCols([{k:'name',label:'Campaign › Ad set › Creative',txt:true,html:r=>r.lvl===0?chBadge(r.ch).replace(/>[^<>]*$/,'>')+esc(r.name):esc(r.name)}]).concat([
     {k:'w0',label:'W0 revenue',fmt:fUsd,tot:d=>sumK(d.filter(r=>isFinite(r.w0)),'w0')},{k:'w0roas',label:'W0 ROAS',fmt:fX,tot:d=>{const x=d.filter(r=>isFinite(r.w0));return div(sumK(x,'w0'),sumK(x,'spendF'))}}]),tree);
 };
@@ -1313,7 +1319,7 @@ const SOURCES={
   overview:[['Spend, installs','Meta, Google Ads, Apple Search Ads (minus promotions); fixed-bid channels: AppsFlyer events × bid'],['Trials','AppsFlyer'],['Total ROAS','Adapty net revenue ÷ all ad spend'],['W0','Adapty install cohorts'],['Net revenue, paid subs','Adapty'],['Payers','PostHog']],
   subs:[['Everything','Adapty analytics']],
   channels:[['Spend, impr., clicks, installs','Meta, Google Ads, Apple Search Ads'],['Trials','AppsFlyer']],
-  campaigns:[['Spend, impr., clicks, installs','Meta, Google Ads, Apple Search Ads; fixed-bid channels: AppsFlyer (spend = events × bid)'],['Trials','AppsFlyer'],['W0','Adapty install cohorts']],
+  campaigns:[['Spend, impr., clicks, installs','Meta, Google Ads, Apple Search Ads; fixed-bid channels: AppsFlyer (spend = events × bid)'],['Google installs, trials','AppsFlyer'],['W0','Adapty install cohorts']],
   channels:[['Spend, impr., clicks, installs','Meta, Google Ads, Apple Search Ads'],['Trials','AppsFlyer']],
   actives:[['Subscribers & trials','Adapty events in PostHog']],
   users:[['Users, DAU, trials, payers','PostHog'],['Trial→paid, install→paid','Adapty events in PostHog'],['Paid installs','Meta, Google Ads, Apple Search Ads']],
