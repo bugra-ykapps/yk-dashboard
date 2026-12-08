@@ -1185,9 +1185,9 @@ function heatT(el,{rows,first='Install date',pre=[],cols,fmt,scale,tot}){
   const num=v=>typeof v==='number'&&isFinite(v), vals=rows.flatMap(r=>cols.map(c=>c.get(r))).filter(num), mx=scale||Math.max(...vals,1e-9);
   // a column marked `own` is coloured against its own maximum (e.g. CVR next to week-over-week retention)
   cols.forEach(c=>{c._mx=c.own?Math.max(...rows.map(r=>c.get(r)).filter(num),1e-9):mx});
-  const td=(v,lab,c)=>{if(v==='nospend')return '<td style="color:var(--muted);background:var(--card-2)">–</td>';if(!isFinite(v))return '<td></td>';const k=Math.min(1,v/c._mx),pct=Math.round(6+k*84);
-    return `<td style="background:color-mix(in srgb,var(--ink) ${pct}%,var(--card));color:${pct>48?'var(--on-ink)':'var(--ink)'}" data-t="${esc(String(fmtD(lab)).replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim())} · ${c.label}: ${fmt(v)}">${fmt(v)}</td>`};
-  el.innerHTML=`<div class="tablewrap"><table class="heat"><thead><tr><th>${first}</th>${pre.map(p=>`<th class="pre">${p.label}</th>`).join('')}${cols.map(c=>`<th>${c.label}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr><td>${fmtD(r.label)}</td>${pre.map(p=>`<td class="pre">${p.fmt(p.get(r))}</td>`).join('')}${cols.map(c=>td(c.get(r),r.label,c)).join('')}</tr>`).join('')}</tbody>${tot?`<tfoot><tr><td>${tot.label||'Total'}</td>${pre.map(p=>`<td class="pre">${p.tot?p.fmt(p.tot(rows)):''}</td>`).join('')}${cols.map(c=>{const v=c.tot?c.tot(rows):NaN;return `<td>${isFinite(v)?fmt(v):''}</td>`}).join('')}</tr></tfoot>`:''}</table></div>`;
+  const td=(v,lab,c,r)=>{if(v==='nospend')return '<td style="color:var(--muted);background:var(--card-2)">–</td>';if(!isFinite(v))return '<td></td>';const k=Math.min(1,v/c._mx),pct=Math.round(6+k*84);
+    return `<td style="background:color-mix(in srgb,var(--ink) ${pct}%,var(--card));color:${pct>48?'var(--on-ink)':'var(--ink)'}" data-t="${esc(String(fmtD(lab)).replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim())} · ${c.label}: ${fmt(v)}${c.tip&&r?esc(' · '+c.tip(r)):''}">${fmt(v)}</td>`};
+  el.innerHTML=`<div class="tablewrap"><table class="heat"><thead><tr><th>${first}</th>${pre.map(p=>`<th class="pre">${p.label}</th>`).join('')}${cols.map(c=>`<th>${c.label}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr><td>${fmtD(r.label)}</td>${pre.map(p=>`<td class="pre">${p.fmt(p.get(r))}</td>`).join('')}${cols.map(c=>td(c.get(r),r.label,c,r)).join('')}</tr>`).join('')}</tbody>${tot?`<tfoot><tr><td>${tot.label||'Total'}</td>${pre.map(p=>`<td class="pre">${p.tot?p.fmt(p.tot(rows)):''}</td>`).join('')}${cols.map(c=>{const v=c.tot?c.tot(rows):NaN;return `<td>${isFinite(v)?fmt(v):''}</td>`}).join('')}</tr></tfoot>`:''}</table></div>`;
   el.querySelectorAll('[data-t]').forEach(n=>{n.onmousemove=e=>showTip(e,n.dataset.t);n.onmouseleave=hideTip});
 }
 /** cohort periods that never wait for the whole week / month: each column sums only the days that have reached it,
@@ -1255,7 +1255,8 @@ function retAppRows(filter){
  *  Weekly plan after a 3-day trial: payment k lands on day 3 + 7k, so a column is filled once that day is 4+ days old. */
 function retPayRows(filter){
   const by={};
-  people().filter(p=>p.start&&(!filter||filter(p))).forEach(p=>{const o=by[p.start]||(by[p.start]={d:p.start,label:p.start,u:0,...Object.fromEntries(RET_PAY.map(([k])=>[k,0]))});o.u++;RET_PAY.forEach(([k,,i])=>{if(p.pays.length>i)o[k]++})});
+  // trial starters only: people who bought without a trial would count as 100% conversions
+  people().filter(p=>p.start&&isFinite(p.trialT)&&(!filter||filter(p))).forEach(p=>{const o=by[p.start]||(by[p.start]={d:p.start,label:p.start,u:0,...Object.fromEntries(RET_PAY.map(([k])=>[k,0]))});o.u++;RET_PAY.forEach(([k,,i])=>{if(p.pays.length>i)o[k]++})});
   const rows=Object.values(by);
   rows.forEach(o=>RET_PAY.forEach(([k,,i])=>{if(addDays(o.d,3+7*i)>CUTOFF)o[k]=NaN}));
   return rows;
@@ -1282,12 +1283,17 @@ VIEWS.retention.after=()=>{
   const pct=(rs,k)=>{const x=daysOf(rs).filter(r=>isFinite(r[k]));return x.length?div(sumK(x,k),sumK(x,'u')):NaN};
   // Purchase mode: CVR = trial starters who paid once; W1… = share of the previous week's payers who paid again,
   // over the same start days (only days that have reached this week count, on both sides)
-  const rel=(days,k,q)=>{const x=days.filter(r=>isFinite(r[k])&&isFinite(r[q]));const a=sumK(x,q);return a>0?sumK(x,k)/a:NaN};
+  const relN=(days,k,q)=>{const x=days.filter(r=>isFinite(r[k])&&isFinite(r[q]));return {n:x.length,a:sumK(x,q),b:sumK(x,k)}};
+  const rel=(days,k,q)=>{const t=relN(days,k,q);return t.a>0?t.b/t.a:NaN};
+  // a week that has been reached but had no payers the week before shows "–" (nobody left to renew), not an empty cell
+  const relCell=(days,k,q)=>{const t=relN(days,k,q);return !t.n?NaN:t.a>0?t.b/t.a:'nospend'};
   const prevK=i=>COLS_[i-1][0];
   heatT($('#r_tab'),{rows,first:(app?'Install ':'Trial ')+per(),fmt:fPct,
     pre:[{label:app?'Users':'Trial starters',get:r=>r.u,fmt:fK,tot:rs=>sumK(rs,'u')}],
-    cols:COLS_.map(([k,l],i)=>!app&&i>0?{label:l,get:r=>rel(daysOf([r]),k,prevK(i)),tot:rs=>rel(daysOf(rs),k,prevK(i))}
-      :{label:l,own:!app,get:r=>isFinite(r[k])&&r['_d'+k]>0?r[k]/r['_d'+k]:NaN,tot:rs=>pct(rs,k)}),tot:{label:'Total'}});
+    cols:COLS_.map(([k,l],i)=>!app&&i>0?{label:l,get:r=>relCell(daysOf([r]),k,prevK(i)),tot:rs=>rel(daysOf(rs),k,prevK(i)),
+        tip:r=>{const t=relN(daysOf([r]),k,prevK(i));return `${f0(t.b)} of ${f0(t.a)} paid again`}}
+      :{label:l,own:!app,get:r=>isFinite(r[k])&&r['_d'+k]>0?r[k]/r['_d'+k]:NaN,tot:rs=>pct(rs,k),
+        tip:app?null:r=>`${f0(r[k])} of ${f0(r['_d'+k])} paid`}),tot:{label:'Total'}});
   timeChart($('#'+(app?'r_curve':'r_curvep')),{dates:COLS_.map(c=>c[1]),type:'area',fmt:fPct,noBucket:true,series:[{name:'Retention',color:'var(--c1)',values:COLS_.map(([k])=>pct(base,k))}]});
   const osRows=['ios','android'].map(o=>{const rs=(app?retAppRows(r=>r.os===o):retPayRows(p=>p.os===o)).filter(r=>inR(r.d,w.from,w.to));const x={label:o==='ios'?'iOS':'Android',u:sumK(rs,'u')};COLS_.forEach(([k],i)=>x[k]=!app&&i>0?rel(rs,k,prevK(i)):pct(rs,k));return x}).filter(r=>r.u>0);
   heatT($('#r_os'),{rows:osRows,first:'OS',fmt:fPct,pre:[{label:app?'Users':'Trial starters',get:r=>r.u,fmt:fK}],cols:COLS_.map(([k,l],i)=>({label:l,own:!app&&i===0,get:r=>r[k]}))});
