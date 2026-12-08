@@ -120,6 +120,21 @@ h1{font:700 46px/1 "Inter Tight",Inter,sans-serif;letter-spacing:-.035em;margin:
 .switch input:checked::after{transform:translateX(14px)}
 .round{width:40px;height:40px;border-radius:50%;border:0;display:grid;place-items:center;background:var(--card);color:var(--ink);box-shadow:var(--shadow);transition:transform .2s var(--ease)}
 .round.mob{display:none}.mtot{display:none}
+/* status next to the title while fresh data loads: "Updating…" with a spinner, then "Updated 21:35" for a moment */
+.ttl{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;min-width:0}
+.upd{display:inline-flex;align-items:center;gap:8px;padding:6px 12px 6px 10px;border-radius:999px;background:var(--card);box-shadow:var(--shadow);
+  font-size:12.5px;font-weight:500;color:var(--ink-2);white-space:nowrap;opacity:0;transform:translateY(4px);pointer-events:none;
+  transition:opacity .35s var(--ease),transform .35s var(--ease)}
+.upd.on{opacity:1;transform:none}.upd:not(.on){visibility:hidden;transition:opacity .35s var(--ease),transform .35s var(--ease),visibility 0s .35s}
+.upd[hidden]{display:none}.upd .spin{width:12px;height:12px;border-width:1.5px}.upd.busy .spin{display:block}
+.upd.done::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--ink)}
+/* while fresh data loads, the old numbers stay visible but dimmed, with a light sweeping across every card and table */
+#main.loading :is(.card,.tablewrap:not(.card .tablewrap)){position:relative;overflow:hidden}
+#main.loading :is(.card,.tablewrap:not(.card .tablewrap))>*{opacity:.62;transition:opacity .4s var(--ease)}
+#main.loading :is(.card,.tablewrap:not(.card .tablewrap))::after{content:"";position:absolute;inset:0;z-index:2;pointer-events:none;border-radius:inherit;
+  background:linear-gradient(105deg,transparent 35%,color-mix(in srgb,currentColor 9%,transparent) 50%,transparent 65%) no-repeat;
+  background-size:250% 100%;animation:shimmer 1.5s linear infinite}
+@keyframes shimmer{from{background-position:120% 0}to{background-position:-120% 0}}
 .round.dark{background:var(--ink);color:var(--on-ink)}
 .round:hover{transform:translateY(-1px)}
 
@@ -394,7 +409,7 @@ table.heat{border-spacing:4px;font-size:12.5px}
   </aside>
   <section class="content">
     <div class="top">
-      <div><h1 id="pageTitle">Overview</h1></div>
+      <div class="ttl"><h1 id="pageTitle">Overview</h1><span class="upd" id="upd" aria-live="polite" hidden><span class="spin"></span><span class="t"></span></span></div>
       <div class="actions">
         <button class="round mob" id="bFiltM" title="Filters" aria-expanded="false"><svg class="i" viewBox="0 0 24 24"><path d="M3 5h18M6 12h12M10 19h4"/></svg></button>
         <button class="round mob" id="bMore" title="Menu" aria-expanded="false"><svg class="i dots" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg><span class="spin"></span></button>
@@ -1491,10 +1506,21 @@ async function load(){
   if(!EMBED&&!key()){$('#main').innerHTML='<div class="empty" style="padding:90px 20px">This link is missing its access key.</div>';return;}
   let shown=false;
   if(!EMBED){const c=LS.get(CACHE_KEY); if(c){try{setData(JSON.parse(c),false);shown=true;}catch(e){}}}
+  // the saved copy is on screen: mark it as loading until the fresh data arrives
+  if(shown){const d=lastPullAt();upd('busy',d&&localDay(d)<TODAY?`Showing ${fmtDay(localDay(d))} data · updating…`:'Updating…');$('#main').classList.add('loading');}
   try{ const fresh=await call({}); if(!EMBED){try{localStorage.setItem(CACHE_KEY,JSON.stringify(fresh))}catch(e){}}
-    const keepTab=S.tab; setData(fresh,false); if(shown){S.tab=keepTab;} }
-  catch(e){ if(!shown){toast('Could not load the data: '+esc(e.message)); setData(demo(),true);} }
+    const keepTab=S.tab; setData(fresh,false); if(shown){S.tab=keepTab;}
+    if(shown){$('#main').classList.remove('loading');const d=lastPullAt();upd('done',d?`Updated ${localDay(d)===TODAY?'':fmtDay(localDay(d))+' '}${d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}`:'Updated',3500);} }
+  catch(e){ $('#main').classList.remove('loading');
+    if(!shown){toast('Could not load the data: '+esc(e.message)); setData(demo(),true);} else upd('err','Could not update · showing saved data',6000); }
 }
+/** time of the newest pull in the data on screen */
+function lastPullAt(){const t=((S.raw&&S.raw.tabs.data_sources)||[]).map(r=>String(r.pulled_at||'')).filter(Boolean).sort().pop();return t?new Date(t):null;}
+const localDay=d=>new Date(d.getTime()-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);
+/** the status chip next to the page title: busy (spinner) · done · err; ms = hide after */
+function upd(state,text,ms){const u=$('#upd');clearTimeout(u._t);u.hidden=false;u.querySelector('.t').textContent=text;
+  u.className='upd '+state;void u.offsetWidth;u.classList.add('on');
+  if(ms)u._t=setTimeout(()=>{u.classList.remove('on');u._t=setTimeout(()=>{u.hidden=true},400)},ms);}
 const PULL_GROUPS=[['cohorts'],['cohorts_split'],['adapty'],['posthog'],['geo'],['users'],['meta','google','asa','appsflyer']];
 $('#bPull').onclick=async()=>{
   const b=$('#bPull'); if(b.disabled)return; b.disabled=true;b.classList.add('busy');$('#bPullM').classList.add('busy');$('#bMore').classList.add('busy');$('#pullTxt').textContent='Pulling…';
