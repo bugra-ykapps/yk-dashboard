@@ -1237,7 +1237,7 @@ function renderCohortRoas(el){
     memo.set(w,out);return out;};
   heatT(el,{rows,first:'Install '+per(),fmt:fX,scale:1.2,
     pre:[{label:'Installs',get:r=>r.inst,fmt:fK,tot:rs=>sumK(rs,'inst')},{label:'Spend',get:r=>r.spend,fmt:fUsd,tot:rs=>sumK(rs,'spend')},
-      {label:'Subscribed',get:r=>r,fmt:r=>r.payers?`${f0(r.active||0)} <small class="pc">(${fX(div(r.active||0,r.payers))})</small>`:'–',tot:rs=>({active:sumK(rs,'active'),payers:sumK(rs,'payers')})}],
+      {label:'Paid (active)',get:r=>r,fmt:r=>r.payers?`${f0(r.payers)} <small class="pc">(${f0(r.active||0)})</small>`:'–',tot:rs=>({active:sumK(rs,'active'),payers:sumK(rs,'payers')})}],
     cols:RCOLS.slice(2).map(([p,l],k)=>({label:l,get:r=>!isFinite(r['r'+p])?NaN:r['_dr'+p]>0?r['r'+p]/r['_dr'+p]:'nospend',tot:rs=>chain(rs)[k]})),tot:{label:'Total'}});
 }
 
