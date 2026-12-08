@@ -1094,7 +1094,7 @@ VIEWS.subs.after=()=>{
   const s=a=>a.reduce((x,y)=>x+(isFinite(y)?y:0),0);
   if(D.adapty.length)$('#s_k').innerHTML=
     kpi('Still Active Subs',fK(last(actOn)),0,null,{hero:true,extra:`of ${fK(last(act))}`})+kpi('Still Active Trials',fK(last(atrOn)),0,null,{extra:`of ${fK(last(atr))}`})+
-    kpi('MRR',fUsd(last(mrr)),0,null)+kpi('ARR',fUsd(last(arr)),0,null)+kpi('Net revenue',fUsd(s(rev)),0,null)+kpi('Trial → paid',fPct(div(s(sub),s(tr))),0,null)+kpi('Refunds',fUsd(s(ref)),0,null);
+    kpi('MRR',fUsd(last(mrr)),0,null)+kpi('ARR',fUsd(last(arr)),0,null)+kpi('Net revenue',fUsd(s(rev)),0,null)+kpi('Trial → paid',fPct(div(s(sub),s(tr))),0,null)+kpi('Refund rate',fPct(div(s(ref),s(cut(serAll('revenue'))))),0,null,{extra:fUsd(s(ref))});
   timeChart($('#s_atr'),{dates,type:'line',fmt:fK,series:[{name:'Still Active Trials',color:'var(--c1)',values:atrOn,agg:'last'},{name:'Active trials',color:'var(--c2)',values:atr,agg:'last'}]});
   timeChart($('#s_act'),{dates,type:'line',fmt:fK,series:[{name:'Still Active Subs',color:'var(--c1)',values:actOn,agg:'last'},{name:'Active subs',color:'var(--c2)',values:act,agg:'last'}]});
   timeChart($('#s_mrr'),{dates,type:'area',fmt:fUsd,series:[{name:'MRR',color:'var(--c1)',values:mrr,agg:'last'}]});
