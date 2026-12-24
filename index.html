@@ -625,7 +625,7 @@ function build(){
   D.osUnknownSpend=S.os==='all'?0:fact.filter(r=>!r.os).reduce((t,r)=>t+r.spend,0);
   {const m={}; (T.posthog_daily||[]).filter(r=>S.os==='all'||phOs(r.os)===S.os).forEach(r=>{const d=String(r.date),o=m[d]||(m[d]={date:d,dau:0,nu:0,trials:0,payers:0,rev:0});
     o.dau+=n(r.dau);o.nu+=n(r.new_users);o.trials+=n(r.trials);o.payers+=n(r.payers);o.rev+=n(r.revenue);}); D.ph=Object.values(m).sort((a,b)=>a.date<b.date?-1:1);}
-  // in-app ad revenue (LevelPlay): only in the Overview revenue chart and the Ad ROAS card, never in the IAP numbers
+  // in-app ad revenue (LevelPlay): only in the Overview ad revenue chart and the Ad ROAS card, never in the IAP numbers
   D.adr=(T.levelplay_daily||[]).map(r=>({date:String(r.date),os:String(r.platform||''),rev:n(r.revenue)})).filter(r=>S.os==='all'||r.os===S.os);
   D.coh=(T.posthog_cohorts||[]).map(r=>({d:String(r.install_date),n:n(r.day_n),act:n(r.active_users),tr:n(r.trials),pay:n(r.payers),rev:n(r.revenue)}));
   D.size=(T.posthog_cohort_size||[]).map(r=>({d:String(r.install_date),n:n(r.installs)}));
@@ -920,7 +920,7 @@ VIEWS.overview=()=>{
    ${kpi('Paid subscriptions',fK(subsNow),subsNow,subsPrev)}</div>
    <h2>Return on ad spend</h2>${w0Card('ov_w0')}
    <div class="card"><div class="hd"><div><h3 data-srcid="ov_cum">Cumulative spend vs revenue</h3></div><div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap"><div class="legend"></div><div class="pillbar"><div class="seg" id="segRev"></div></div></div></div><div id="ov_cum" class="chart"></div></div>
-   ${card(`Revenue by ${per()}`,'',null,'ov_rev',legendFor())}
+   ${card(`Ad revenue by ${per()}`,'',null,'ov_ads')}
    <h2>Spend & installs</h2><div class="grid c2">
     ${card('Spend by channel','',null,'ch_spend',legendFor())}
     ${card('Installs','',null,'ch_inst')}</div>
@@ -929,8 +929,9 @@ VIEWS.overview=()=>{
 VIEWS.overview.after=()=>{
   renderW0($('#ov_w0'),null);
   renderCum($('#ov_cum'));
-  {const w=win(),dates=dayList(w.from,w.to),m=D.adapty.some(r=>r.m==='revenue_net')?'revenue_net':'revenue';
-    timeChart($('#ov_rev'),{dates,type:'bar',stacked:true,fmt:fUsd,series:[{name:'IAP',color:'var(--c1)',values:dailySeries(D.adapty.filter(r=>r.m===m),'v',dates)},{name:'Ads',color:'var(--c2)',values:dailySeries(D.adr,'rev',dates)}]});}
+  if(!D.adr.length)$('#ov_ads').innerHTML='<div class="empty">No ad revenue yet</div>';
+  else{const w=win(),dates=dayList(w.from,w.to),v=dailySeries(D.adr,'rev',dates);
+    timeChart($('#ov_ads'),{dates,type:'bar',fmt:Math.max(...v)<100?fUsd2:fUsd,series:[{name:'Ad revenue',color:'var(--c1)',values:v}]});}
   const w=win(), dates=dayList(w.from==='0000'?(D.fact.map(r=>r.date).sort()[0]||S.end):w.from,w.to), rows=D.fact.filter(r=>inR(r.date,dates[0],w.to));
   const byCh=k=>rows.filter(r=>r.ch===k);
   const vis=S.chan==='all'?spendChans().filter(k=>D.fact.some(r=>r.ch===k)):[S.chan];
@@ -1394,7 +1395,7 @@ const SOURCES={
 const NET='Meta, Google Ads, Apple Search Ads', COH='Adapty install cohorts';
 const SRC={
   ch_spend:[['Spend',NET]], ch_rev:[['W0 revenue, revenue to date',COH],['Spend',NET]], ch_inst:[['Installs',NET]], ch_cpi:[['Spend, installs',NET]],
-  ov_w0:[['W0 revenue',COH],['Spend',NET]], ov_cum:[['Spend',NET],['Gross / net revenue','Adapty']], ov_rev:[['IAP (net)','Adapty'],['Ads','LevelPlay']], k_w0:[['W0 revenue',COH],['Spend',NET]],
+  ov_w0:[['W0 revenue',COH],['Spend',NET]], ov_cum:[['Spend',NET],['Gross / net revenue','Adapty']], ov_ads:[['Ad revenue','LevelPlay']], k_w0:[['W0 revenue',COH],['Spend',NET]],
   t_chan:[['Spend, impr., clicks, installs',NET],['Trials','AppsFlyer'],['W0',COH]],
   c_share:[['Spend',NET]], c_cpt:[['Spend',NET],['Trials','AppsFlyer']], c_ctr:[['Clicks, impressions',NET]], c_cpm:[['Spend, impressions',NET]],
   t_daily:[['Spend, impr., clicks, installs',NET],['Trials','AppsFlyer']],
