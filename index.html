@@ -625,8 +625,8 @@ function build(){
   D.osUnknownSpend=S.os==='all'?0:fact.filter(r=>!r.os).reduce((t,r)=>t+r.spend,0);
   {const m={}; (T.posthog_daily||[]).filter(r=>S.os==='all'||phOs(r.os)===S.os).forEach(r=>{const d=String(r.date),o=m[d]||(m[d]={date:d,dau:0,nu:0,trials:0,payers:0,rev:0});
     o.dau+=n(r.dau);o.nu+=n(r.new_users);o.trials+=n(r.trials);o.payers+=n(r.payers);o.rev+=n(r.revenue);}); D.ph=Object.values(m).sort((a,b)=>a.date<b.date?-1:1);}
-  // in-app ad revenue (LevelPlay) by day × country
-  D.adr=(T.levelplay_daily||[]).map(r=>({date:String(r.date),os:String(r.platform||''),cc:ccNorm(r.country)||'??',rev:n(r.revenue)})).filter(r=>S.os==='all'||r.os===S.os);
+  // in-app ad revenue (LevelPlay): only in the Overview revenue chart and the Ad ROAS card, never in the IAP numbers
+  D.adr=(T.levelplay_daily||[]).map(r=>({date:String(r.date),os:String(r.platform||''),rev:n(r.revenue)})).filter(r=>S.os==='all'||r.os===S.os);
   D.coh=(T.posthog_cohorts||[]).map(r=>({d:String(r.install_date),n:n(r.day_n),act:n(r.active_users),tr:n(r.trials),pay:n(r.payers),rev:n(r.revenue)}));
   D.size=(T.posthog_cohort_size||[]).map(r=>({d:String(r.install_date),n:n(r.installs)}));
   D.anchor=((T.posthog_cohort_size||[])[0]||{}).anchor==='trial'?'trial':'install';
@@ -651,14 +651,14 @@ const MATURE_DAYS=4;
 const TODAY=(()=>{const d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)})();
 const CUTOFF_RULE=addDays(TODAY,-MATURE_DAYS);
 /** last finished install day: today − 4, or earlier when the newest Adapty cohorts were pulled before they finished
- *  (spend of a day whose W0 is not in yet must never be divided into a W0 ROAS). Set in build(). */
+ *  (spend of a day whose W0 is not in yet must never be divided into a W0 IAP ROAS). Set in build(). */
 let CUTOFF=CUTOFF_RULE;
 const finishedTo=to=>to<CUTOFF?to:CUTOFF;
 const cohSum=(pred,from,to,k='w0')=>D.cohorts.filter(r=>pred(r)&&inR(r.d,from,finishedTo(to))&&isFinite(r[k])).reduce((s,r)=>s+r[k],0);
 /** W0 revenue of finished cohorts in [from,to]: 'all' = every install (blended), or one channel (attributed) */
 const w0Rev=(ch,from,to)=>cohSum(r=>ch==='all'?r.ch==='all':r.ch===ch,from,to);
 const spendFin=(rows,from,to)=>rows.filter(r=>inR(r.date,from,finishedTo(to))).reduce((s,r)=>s+r.spend,0);
-/** W0 ROAS for the current channel filter: blended for all channels, attributed for one */
+/** W0 IAP ROAS for the current channel filter: blended for all channels, attributed for one */
 function w0Roas(from,to){const rows=D.fact.filter(chanOk);return div(w0Rev(S.chan==='all'?'all':S.chan,from,to),spendFin(rows,from,to));}
 /** campaign key Adapty uses: ASA = campaign id, others = name */
 const campW0=(r,from,to)=>{const keys=[String(r.campId||''),String(r.camp||'')].filter(Boolean);return D.cohorts.some(c=>c.ch===null&&keys.includes(c.camp))?cohSum(c=>c.ch===null&&keys.includes(c.camp),from,to):NaN;};
@@ -676,10 +676,9 @@ function win(endOverride){
 const inR=(d,a,b)=>d>=a&&d<=b;
 function chanOk(r){ return S.chan==='all'||r.ch===S.chan; }
 function agg(rows){ const o={spend:0,impr:0,clk:0,inst:0,trial:0,v3:0,v100:0}; rows.forEach(r=>{for(const k in o)o[k]+=r[k]||0}); return o; }
-/** subscription revenue + in-app ad revenue (LevelPlay pays it out as is: no store fee, so gross = net) */
-const adRevIn=(a,b)=>D.adr.filter(r=>inR(r.date,a,b)).reduce((s,r)=>s+r.rev,0);
-function revenueIn(a,b){const r=subRevenueIn(a,b),ads=adRevIn(a,b);return {v:r.v+ads,ads,src:r.src+(ads?' + LevelPlay ads':'')};}
-function subRevenueIn(a,b){ // best available revenue: Adapty 'revenue' → PostHog → AppsFlyer sales
+/** in-app ad revenue in a window; NaN until LevelPlay has been pulled */
+const adRevIn=(a,b)=>D.adr.length?D.adr.filter(r=>inR(r.date,a,b)).reduce((s,r)=>s+r.rev,0):NaN;
+function revenueIn(a,b){ // best available revenue: Adapty 'revenue' → PostHog → AppsFlyer sales
   const m=D.adapty.some(r=>r.m==='revenue_net')?'revenue_net':'revenue';
   const ad=D.adapty.filter(r=>r.m===m&&inR(r.date,a,b)); if(ad.length) return {v:ad.reduce((s,r)=>s+r.v,0),src:m==='revenue_net'?'Adapty (net of store fee & tax)':'Adapty (gross)'};
   const ph=D.ph.filter(r=>inR(r.date,a,b)); if(ph.some(r=>r.rev)) return {v:ph.reduce((s,r)=>s+r.rev,0),src:'PostHog'};
@@ -689,7 +688,7 @@ function period(a,b){
   const rows=D.fact.filter(r=>inR(r.date,a,b)&&chanOk(r)), t=agg(rows);
   const ph=D.ph.filter(r=>inR(r.date,a,b)), payers=ph.reduce((s,r)=>s+r.payers,0), trialsPH=ph.reduce((s,r)=>s+r.trials,0);
   const rev=revenueIn(a,b);
-  t.trialAll=t.trial||trialsPH; t.payers=payers; t.rev=rev.v; t.revAds=rev.ads; t.revSrc=rev.src;
+  t.trialAll=t.trial||trialsPH; t.payers=payers; t.rev=rev.v; t.revSrc=rev.src;
   t.cpi=div(t.spend,t.inst); t.cpt=div(t.spend,t.trialAll); t.cac=div(t.spend,payers); t.roas=div(t.rev,t.spend);
   t.ctr=div(t.clk,t.impr); t.cpc=div(t.spend,t.clk); t.cpm=div(t.spend*1000,t.impr);
   return t;
@@ -905,19 +904,23 @@ function adaptyAt(metric,day){const r=D.adapty.filter(x=>x.m===metric&&x.date<=d
 VIEWS.overview=()=>{
   const w=win(), c=period(w.from,w.to), p=w.pf?period(w.pf,w.pt):{};
   const r0=w0Roas(w.from,w.to), r0p=w.pf?w0Roas(w.pf,w.pt):NaN;
-  // Total ROAS = net revenue ÷ spend on every network (revenue can't be split by channel)
+  // Total IAP ROAS = net revenue ÷ spend on every network (revenue can't be split by channel)
   const allSpend=(a,b)=>D.fact.filter(r=>inR(r.date,a,b)).reduce((t,r)=>t+r.spend,0);
   const tr=div(c.rev,allSpend(w.from,w.to)), trp=w.pf?div(p.rev,allSpend(w.pf,w.pt)):NaN;
+  // Ad ROAS = in-app ad revenue ÷ the same total ad spend
+  const ads=adRevIn(w.from,w.to), ar=div(ads,allSpend(w.from,w.to)), arp=w.pf?div(adRevIn(w.pf,w.pt),allSpend(w.pf,w.pt)):NaN;
   const sw=win(S.dataEnd), subsNow=adaptyAt('subscriptions_active',sw.to), subsPrev=sw.pf?adaptyAt('subscriptions_active',sw.pt):NaN;
   return `<div class="grid kpis">
    ${kpi('Spend',fUsd(c.spend),c.spend,p.spend)}
    ${kpi('Installs',fK(c.inst),c.inst,p.inst,{extra:fUsd2(c.cpi)})}
    ${kpi('Trials',fK(c.trial),c.trial,p.trial,{extra:fUsd2(div(c.spend,c.trial))})}
-   ${kpi('Total ROAS',fX(tr),tr,trp,{hero:true,extra:fX(r0)+' W0'})}
-   ${kpi('Net Revenue',fUsd(c.rev),c.rev,p.rev,c.revAds>0?{extra:(c.revAds<10?fUsd2:fUsd)(c.revAds)+' ads'}:{})}
+   ${kpi('Total IAP ROAS',fX(tr),tr,trp,{hero:true,extra:fX(r0)+' W0'})}
+   ${kpi('Ad ROAS',(ar<.1?fPct:fX)(ar),ar,arp,isFinite(ads)?{extra:(ads<100?fUsd2:fUsd)(ads)}:{})}
+   ${kpi('Net Revenue',fUsd(c.rev),c.rev,p.rev)}
    ${kpi('Paid subscriptions',fK(subsNow),subsNow,subsPrev)}</div>
    <h2>Return on ad spend</h2>${w0Card('ov_w0')}
    <div class="card"><div class="hd"><div><h3 data-srcid="ov_cum">Cumulative spend vs revenue</h3></div><div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap"><div class="legend"></div><div class="pillbar"><div class="seg" id="segRev"></div></div></div></div><div id="ov_cum" class="chart"></div></div>
+   ${card(`Revenue by ${per()}`,'',null,'ov_rev',legendFor())}
    <h2>Spend & installs</h2><div class="grid c2">
     ${card('Spend by channel','',null,'ch_spend',legendFor())}
     ${card('Installs','',null,'ch_inst')}</div>
@@ -926,6 +929,8 @@ VIEWS.overview=()=>{
 VIEWS.overview.after=()=>{
   renderW0($('#ov_w0'),null);
   renderCum($('#ov_cum'));
+  {const w=win(),dates=dayList(w.from,w.to),m=D.adapty.some(r=>r.m==='revenue_net')?'revenue_net':'revenue';
+    timeChart($('#ov_rev'),{dates,type:'bar',stacked:true,fmt:fUsd,series:[{name:'IAP',color:'var(--c1)',values:dailySeries(D.adapty.filter(r=>r.m===m),'v',dates)},{name:'Ads',color:'var(--c2)',values:dailySeries(D.adr,'rev',dates)}]});}
   const w=win(), dates=dayList(w.from==='0000'?(D.fact.map(r=>r.date).sort()[0]||S.end):w.from,w.to), rows=D.fact.filter(r=>inR(r.date,dates[0],w.to));
   const byCh=k=>rows.filter(r=>r.ch===k);
   const vis=S.chan==='all'?spendChans().filter(k=>D.fact.some(r=>r.ch===k)):[S.chan];
@@ -935,7 +940,7 @@ VIEWS.overview.after=()=>{
   g.forEach(r=>{r.w0=w0Rev(r.ch,w.from,w.to);r.w0roas=div(r.w0,r.spendF)});
   const all=w0Rev('all',w.from,w.to), wa2=S.chan==='all';
   table($('#t_chan'),'chan',[{k:'ch',label:'Channel',txt:true,html:r=>chBadge(r.ch)},...metricCols(),
-    {k:'w0',label:'W0 revenue',fmt:fUsd,tot:d=>wa2?all:sumK(d,'w0')},{k:'w0roas',label:'W0 ROAS',fmt:fX,tot:d=>div(wa2?all:sumK(d,'w0'),sumK(d,'spendF'))}],g,{search:false,totalLabel:wa2?'Total (w/ Organic)':'Total'});
+    {k:'w0',label:'W0 revenue',fmt:fUsd,tot:d=>wa2?all:sumK(d,'w0')},{k:'w0roas',label:'W0 IAP ROAS',fmt:fX,tot:d=>div(wa2?all:sumK(d,'w0'),sumK(d,'spendF'))}],g,{search:false,totalLabel:wa2?'Total (w/ Organic)':'Total'});
 };
 /** running totals over the window: ad spend (all networks) vs revenue by transaction day, gross or net (Adapty) */
 const revMode=()=>S.revMode||(S.revMode=LS.get('yk_rev')||'gross');
@@ -945,7 +950,6 @@ function renderCum(el){
   requestAnimationFrame(placeThumbs);
   const w=win(), dates=dayList(w.from,w.to), m=revMode()==='net'?'revenue_net':'revenue';
   const sp={},rv={};D.fact.forEach(r=>{if(inR(r.date,w.from,w.to))sp[r.date]=(sp[r.date]||0)+r.spend});D.adapty.filter(r=>r.m===m&&inR(r.date,w.from,w.to)).forEach(r=>rv[r.date]=(rv[r.date]||0)+r.v);
-  D.adr.forEach(r=>{if(inR(r.date,w.from,w.to))rv[r.date]=(rv[r.date]||0)+r.rev});
   let a=0,b=0;const cs=dates.map(d=>a+=sp[d]||0), cr=dates.map(d=>b+=rv[d]||0);
   if(!D.adapty.some(r=>r.m===m)){el.innerHTML='<div class="empty">No Adapty revenue yet — press Pull Live Data</div>';return;}
   timeChart(el,{dates,type:'line',fmt:fUsd,series:[{name:(m==='revenue'?'Gross':'Net')+' revenue',color:'var(--c1)',values:cr,agg:'last'},{name:'Spend',color:'var(--c2)',values:cs,agg:'last'}]});
@@ -985,7 +989,7 @@ VIEWS.campaigns.after=()=>{
   // (Google installs too, since they now come from AppsFlyer at campaign level)
   const noTr=n=>n.kids.forEach(k=>{Object.assign(k.row,{trial:NaN,cpt:NaN,i2t:NaN},k.row.ch==='google'?{inst:NaN,cpi:NaN}:{});noTr(k)}); tree.forEach(noTr);
   treeTable($('#t_camp'),'camp',metricCols([{k:'name',label:'Campaign › Ad set › Creative',txt:true,html:r=>r.lvl===0?chBadge(r.ch).replace(/>[^<>]*$/,'>')+esc(r.name):esc(r.name)}]).concat([
-    {k:'w0',label:'W0 revenue',fmt:fUsd,tot:()=>allW0},{k:'w0roas',label:'W0 ROAS',fmt:fX,tot:d=>div(allW0,sumK(d,'spendF'))}]),tree,{totalLabel:'Total (w/ Organic)'});
+    {k:'w0',label:'W0 revenue',fmt:fUsd,tot:()=>allW0},{k:'w0roas',label:'W0 IAP ROAS',fmt:fX,tot:d=>div(allW0,sumK(d,'spendF'))}]),tree,{totalLabel:'Total (w/ Organic)'});
 };
 /** expandable table: campaign rows open into ad sets, ad sets into creatives. Sorting applies inside every level. */
 function treeTable(el,id,cols,roots,{totalLabel='Total'}={}){
@@ -1007,7 +1011,7 @@ function treeTable(el,id,cols,roots,{totalLabel='Total'}={}){
   el.querySelectorAll('[data-o]').forEach(b=>{const row=b.closest('tr');row.style.cursor='pointer';row.onclick=()=>{const k=b.dataset.o;open.has(k)?open.delete(k):open.add(k);again()}});
   const inp=el.querySelector('[data-s]');if(inp)inp.oninput=()=>{S.search[id]=inp.value;const p=inp.selectionStart;again();const x=el.querySelector('[data-s]');x.focus();x.setSelectionRange(p,p)};
 }
-/* ---- W0 ROAS by install day (or install week): W0 revenue of those installs ÷ ad spend on those days */
+/* ---- W0 IAP ROAS by install day (or install week): W0 revenue of those installs ÷ ad spend on those days */
 function w0Model(){
   const w=win(), wa=S.chan==='all';
   const first=w.from==='0000'?(D.cohorts.map(r=>r.d).sort()[0]||S.end):w.from;
@@ -1033,11 +1037,11 @@ function renderW0(chartEl,tableEl){
   if(tableEl){
     const keys=['inst','spend','rev',...m.split.flatMap(c=>['rev_'+c,'spend_'+c])];
     const rows=bucketRows(m.rows,'date',keys,o=>{o.roas=div(o.rev,o.spend);m.split.forEach(c=>o['roas_'+c]=div(o['rev_'+c],o['spend_'+c]))});
-    table(tableEl,'w0',[{k:'date',label:'Install '+per(),txt:true},{k:'inst',label:'Installs',fmt:fK,tot:d=>sumK(d,'inst')},{k:'spend',label:'Spend',fmt:fUsd,tot:d=>sumK(d,'spend')},{k:'rev',label:'W0 revenue',fmt:fUsd,tot:d=>sumK(d,'rev')},{k:'roas',label:'W0 ROAS',fmt:fX,tot:d=>div(sumK(d,'rev'),sumK(d,'spend'))},
-      ...m.split.map(c=>({k:'roas_'+c,label:CH[c].name+' W0 ROAS',fmt:fX,tot:d=>div(sumK(d,'rev_'+c),sumK(d,'spend_'+c))}))],rows,{search:false});
+    table(tableEl,'w0',[{k:'date',label:'Install '+per(),txt:true},{k:'inst',label:'Installs',fmt:fK,tot:d=>sumK(d,'inst')},{k:'spend',label:'Spend',fmt:fUsd,tot:d=>sumK(d,'spend')},{k:'rev',label:'W0 revenue',fmt:fUsd,tot:d=>sumK(d,'rev')},{k:'roas',label:'W0 IAP ROAS',fmt:fX,tot:d=>div(sumK(d,'rev'),sumK(d,'spend'))},
+      ...m.split.map(c=>({k:'roas_'+c,label:CH[c].name+' W0 IAP ROAS',fmt:fX,tot:d=>div(sumK(d,'rev_'+c),sumK(d,'spend_'+c))}))],rows,{search:false});
   }
 }
-const w0Card=(id)=>`<div class="card"><div class="hd"><div><h3 data-srcid="${id}">W0 ROAS by install ${per()}</h3></div><div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap"><div class="legend w0lg"></div><label class="switch w0split"><input type="checkbox"> Split by channel</label></div></div><div id="${id}" class="chart"></div></div>`;
+const w0Card=(id)=>`<div class="card"><div class="hd"><div><h3 data-srcid="${id}">W0 IAP ROAS by install ${per()}</h3></div><div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap"><div class="legend w0lg"></div><label class="switch w0split"><input type="checkbox"> Split by channel</label></div></div><div id="${id}" class="chart"></div></div>`;
 const COLS=[0,1,3,7,14,21,30];
 /** cohort rows by start day. A cell is empty only while unfinished: install/trial day + n days is after the last data day. */
 function cohortModel(){
@@ -1058,8 +1062,8 @@ function cohortModel(){
   return rows;
 }
 VIEWS.cohorts=()=>{const t=D.anchor==='trial', u=t?'trial starter':'install', ev=t?'trial start':'install';
- return `<div class="card"><div class="hd"><div><h3 data-srcid="k_roast">Cohort ROAS by install ${per()}</h3></div></div><div id="k_roast"></div></div>`+w0Card('k_w0')+`<h2>${t?'Trial-start':'Install'} cohorts</h2>`+
- `<div class="grid c2">${card('LTV curve','',null,'k_ltv')}${card(`ROAS by day since ${ev}`,'',null,'k_roas')}</div>
+ return `<div class="card"><div class="hd"><div><h3 data-srcid="k_roast">Cohort IAP ROAS by install ${per()}</h3></div></div><div id="k_roast"></div></div>`+w0Card('k_w0')+`<h2>${t?'Trial-start':'Install'} cohorts</h2>`+
+ `<div class="grid c2">${card('LTV curve','',null,'k_ltv')}${card(`IAP ROAS by day since ${ev}`,'',null,'k_roas')}</div>
  <h2 data-srcid="k_h1">LTV per ${u}</h2><div id="k_h1"></div>${t?'':`<h2 data-srcid="k_h4">Trial start rate</h2><div id="k_h4"></div>`}`};
 VIEWS.cohorts.after=()=>{
   renderCohortRoas($('#k_roast'));
@@ -1071,7 +1075,7 @@ VIEWS.cohorts.after=()=>{
   const roas=days.map(n=>{const e=rr.filter(r=>r.maxDay>=n&&r.spend>0);return e.length?e.reduce((s,r)=>s+r.cumRev[n],0)/sumK(e,'spend'):NaN});
   const dx=days.map(n=>'D'+n);
   timeChart($('#k_ltv'),{dates:dx,type:'area',fmt:fUsd2,noBucket:true,series:[{name:'LTV',color:'var(--c1)',values:ltv}]});
-  timeChart($('#k_roas'),{dates:dx,type:'line',fmt:fX,noBucket:true,series:[{name:'ROAS',color:'var(--c1)',values:roas}]});
+  timeChart($('#k_roas'),{dates:dx,type:'line',fmt:fX,noBucket:true,series:[{name:'IAP ROAS',color:'var(--c1)',values:roas}]});
   // cells are empty only while unfinished; a day with no spend has no ROAS ("–")
   heat($('#k_h1'),{rows:rr,cols:COLS,get:(r,n)=>r.maxDay>=n?(r.size>0?r.cumRev[n]/r.size:0):NaN,fmt:fUsd2});
   if($('#k_h4'))heat($('#k_h4'),{rows:rr,cols:COLS,get:(r,n)=>r.maxDay>=n&&r.size>0?r.cumTr[n]/r.size:NaN,fmt:fPct});
@@ -1319,7 +1323,7 @@ VIEWS.retention.after=()=>{
 /* ============================================================ Geo */
 VIEWS.geo=()=>`<div class="card"><div class="hd"><div><h3 data-srcid="g_tab">Countries</h3></div></div><div id="g_tab"></div></div>
  <div class="grid c2">${card('Spend by country','',null,'g_spend')}${card('Net revenue by country','',null,'g_rev')}</div>
- <h2>Return on ad spend</h2><div class="grid c2">${card(`W0 ROAS by install ${per()}`,'',null,'g_roas',legendFor())}${card('LTV per install','',null,'g_ltv',legendFor())}</div>
+ <h2>Return on ad spend</h2><div class="grid c2">${card(`W0 IAP ROAS by install ${per()}`,'',null,'g_roas',legendFor())}${card('LTV per install','',null,'g_ltv',legendFor())}</div>
  <h2 data-srcid="g_ret">App-open retention by country</h2><div id="g_ret"></div>`;
 VIEWS.geo.after=()=>{
   const w=win(), wa=S.chan==='all';
@@ -1331,7 +1335,6 @@ VIEWS.geo.after=()=>{
   net.forEach(r=>{const o=get(r.cc);o.spend+=r.spend;if(r.date<=CUTOFF)o.spendF+=r.spend;if(!af.length)o.inst+=r.inst});
   af.forEach(r=>{const o=get(r.cc);o.inst+=r.inst;o.trial+=r.trial});
   ps.forEach(p=>{const pay=p.pays.filter(e=>e.t>=t0&&e.t<t1);if(!pay.length&&!(p.pays[0]&&p.pays[0].t>=t0&&p.pays[0].t<t1))return;const o=get(p.cc||'??');o.rev+=pay.reduce((s,e)=>s+e.net,0);if(p.pays[0]&&p.pays[0].t>=t0&&p.pays[0].t<t1)o.payers++;});
-  D.adr.forEach(r=>{if(inR(r.date,w.from,w.to))get(r.cc).rev+=r.rev});
   // trial → paid: trials started in the window whose trial has ended (start ≤ today − 4), by store country
   ps.forEach(p=>{if(!isFinite(p.trialT)||p.trialT<t0||p.trialT>=t1||p.start>CUTOFF)return;const o=get(p.cc||'??');o.tr2++;if(p.pays.length)o.tp2++;});
   if(wa)cohCc.forEach(cc=>{const o=get(cc);o.w0=cohSum(r=>r.ch==='geo'&&r.camp===cc,w.from,w.to)});
@@ -1341,12 +1344,12 @@ VIEWS.geo.after=()=>{
   else table($('#g_tab'),'geo',[{k:'name',label:'Country',txt:true,html:r=>geoCell(r.cc)},{k:'spend',label:'Spend',fmt:fUsd,tot:d=>sumK(d,'spend')},{k:'inst',label:'Installs',fmt:fK,tot:d=>sumK(d,'inst')},
     {k:'cpi',label:'CPI',fmt:fUsd2,tot:d=>div(sumK(d,'spend'),sumK(d,'inst'))},{k:'trial',label:'Trials',fmt:fK,tot:d=>sumK(d,'trial')},{k:'cpt',label:'CPT',fmt:fUsd2,tot:d=>div(sumK(d,'spend'),sumK(d,'trial'))},
     {k:'i2t',label:'Install→Trial',fmt:fPct,tot:d=>div(sumK(d,'trial'),sumK(d,'inst'))},{k:'payers',label:'New payers',fmt:fK,tot:d=>sumK(d,'payers')},{k:'rev',label:'Net revenue',fmt:fUsd,tot:d=>sumK(d,'rev')},
-    {k:'w0',label:'W0 revenue',fmt:fUsd,tot:d=>sumK(d.filter(r=>isFinite(r.w0)),'w0')},{k:'w0roas',label:'W0 ROAS',fmt:fX,tot:d=>{const x=d.filter(r=>isFinite(r.w0));return div(sumK(x,'w0'),sumK(x,'spendF'))}},
+    {k:'w0',label:'W0 revenue',fmt:fUsd,tot:d=>sumK(d.filter(r=>isFinite(r.w0)),'w0')},{k:'w0roas',label:'W0 IAP ROAS',fmt:fX,tot:d=>{const x=d.filter(r=>isFinite(r.w0));return div(sumK(x,'w0'),sumK(x,'spendF'))}},
     {k:'t2p',label:'Trial→paid',fmt:fPct,tot:d=>div(sumK(d,'tp2'),sumK(d,'tr2'))},{k:'w1',label:'W1 ret.',fmt:fPct,tot:d=>div(sumK(d,'rw1'),sumK(d,'ruw'))}],rows);
   const shade=['var(--c1)','var(--c2)','var(--c3)','var(--c4)'];
   hbar($('#g_spend'),rows.filter(r=>r.spend>0).sort((a,b)=>b.spend-a.spend).slice(0,10).map(r=>({name:r.name,value:r.spend,color:'var(--c1)'})),fUsd);
   hbar($('#g_rev'),rows.filter(r=>r.rev>0).sort((a,b)=>b.rev-a.rev).slice(0,10).map(r=>({name:r.name,value:r.rev,color:'var(--c1)'})),fUsd);
-  // W0 ROAS by install day for the top countries by spend (Adapty country cohorts ÷ network spend in that country)
+  // W0 IAP ROAS by install day for the top countries by spend (Adapty country cohorts ÷ network spend in that country)
   const top=rows.filter(r=>cohCc.has(r.cc)&&r.spendF>0).sort((a,b)=>b.spendF-a.spendF).slice(0,4);
   const dates=dayList(w.from,finishedTo(w.to));
   const spBy=cc=>{const m={};D.geo.filter(r=>!r.af&&r.cc===cc&&chanOk(r)).forEach(r=>m[r.date]=(m[r.date]||0)+r.spend);return dates.map(d=>m[d]||0)};
@@ -1376,22 +1379,22 @@ const TABS_UI=[['overview','Overview'],['actives','Active Users'],['subs','Subsc
 const TITLES={...Object.fromEntries(TABS_UI),sources:'Data Sources'};
 /* where each page's numbers come from (shown when hovering a page, chart or table title) */
 const SOURCES={
-  overview:[['Spend, installs','Meta, Google Ads, Apple Search Ads (minus promotions); fixed-bid channels: AppsFlyer events × bid'],['Trials','AppsFlyer'],['Total ROAS','(Adapty net revenue + LevelPlay ad revenue) ÷ all ad spend'],['W0','Adapty install cohorts (subscriptions only)'],['Net revenue','Adapty + LevelPlay ads'],['Paid subs','Adapty'],['Payers','PostHog']],
+  overview:[['Spend, installs','Meta, Google Ads, Apple Search Ads (minus promotions); fixed-bid channels: AppsFlyer events × bid'],['Trials','AppsFlyer'],['Total IAP ROAS','Adapty net revenue ÷ all ad spend'],['Ad ROAS','LevelPlay ad revenue ÷ all ad spend'],['W0','Adapty install cohorts'],['Net revenue, paid subs','Adapty'],['Payers','PostHog']],
   subs:[['Everything','Adapty analytics']],
   channels:[['Spend, impr., clicks, installs','Meta, Google Ads, Apple Search Ads'],['Trials','AppsFlyer']],
   campaigns:[['Spend, impr., clicks, installs','Meta, Google Ads, Apple Search Ads; fixed-bid channels: AppsFlyer (spend = events × bid)'],['Google installs, trials','AppsFlyer'],['W0','Adapty install cohorts']],
   channels:[['Spend, impr., clicks, installs','Meta, Google Ads, Apple Search Ads'],['Trials','AppsFlyer']],
   actives:[['Subscribers & trials','Adapty events in PostHog']],
   users:[['Users, DAU, trials, payers','PostHog'],['Trial→paid, install→paid','Adapty events in PostHog'],['Paid installs','Meta, Google Ads, Apple Search Ads']],
-  cohorts:[['Cohort ROAS, W0 ROAS','Adapty install cohorts + network spend'],['LTV, heatmaps','PostHog cohorts'],['Spend','Meta, Google Ads, Apple Search Ads']],
+  cohorts:[['Cohort IAP ROAS, W0 IAP ROAS','Adapty install cohorts + network spend'],['LTV, heatmaps','PostHog cohorts'],['Spend','Meta, Google Ads, Apple Search Ads']],
   retention:[['Users, DAU, trials, payers','PostHog'],['App-open retention','PostHog app_open'],['Purchase retention, trial→paid','Adapty events in PostHog (sandbox excluded)'],['Paid installs','Meta, Google Ads, Apple Search Ads']],
-  geo:[['Spend by country','Meta, Google Ads, Apple Search Ads'],['Installs, trials','AppsFlyer geo report'],['Revenue','Adapty events in PostHog + LevelPlay ads'],['Payers','Adapty events in PostHog'],['W0, LTV','Adapty install cohorts by country'],['Retention','PostHog app_open']],
+  geo:[['Spend by country','Meta, Google Ads, Apple Search Ads'],['Installs, trials','AppsFlyer geo report'],['Revenue, payers','Adapty events in PostHog'],['W0, LTV','Adapty install cohorts by country'],['Retention','PostHog app_open']],
   sources:[['Pull status','Google Sheet']],
 };
 const NET='Meta, Google Ads, Apple Search Ads', COH='Adapty install cohorts';
 const SRC={
   ch_spend:[['Spend',NET]], ch_rev:[['W0 revenue, revenue to date',COH],['Spend',NET]], ch_inst:[['Installs',NET]], ch_cpi:[['Spend, installs',NET]],
-  ov_w0:[['W0 revenue',COH],['Spend',NET]], ov_cum:[['Spend',NET],['Gross / net revenue','Adapty + LevelPlay ads']], k_w0:[['W0 revenue',COH],['Spend',NET]],
+  ov_w0:[['W0 revenue',COH],['Spend',NET]], ov_cum:[['Spend',NET],['Gross / net revenue','Adapty']], ov_rev:[['IAP (net)','Adapty'],['Ads','LevelPlay']], k_w0:[['W0 revenue',COH],['Spend',NET]],
   t_chan:[['Spend, impr., clicks, installs',NET],['Trials','AppsFlyer'],['W0',COH]],
   c_share:[['Spend',NET]], c_cpt:[['Spend',NET],['Trials','AppsFlyer']], c_ctr:[['Clicks, impressions',NET]], c_cpm:[['Spend, impressions',NET]],
   t_daily:[['Spend, impr., clicks, installs',NET],['Trials','AppsFlyer']],
