@@ -518,7 +518,7 @@ const fX = n=>!isFinite(n)?'–':(n*100).toFixed(0)+'%';        // ROAS shown as
 const div = (a,b)=>b>0?a/b:NaN;
 
 /* ============================================================ data model */
-const D = { fact:[], ads:[], adsets:[], camps:[], cre:{}, af:[], ph:[], coh:[], size:[], adapty:[], src:[] };
+const D = { fact:[], adr:[], ads:[], adsets:[], camps:[], cre:{}, af:[], ph:[], coh:[], size:[], adapty:[], src:[] };
 
 /** iOS / Android from a campaign or ad set name (Meta: "_And_" = Android, "_iOS_" = iOS) */
 function osFromName(s){s=String(s||'').toLowerCase(); if(/(^|[_\s-])(and|android|aos)([_\s-]|$)/.test(s))return'android'; if(/(^|[_\s-])ios([_\s-]|$)/.test(s))return'ios'; return'';}
@@ -625,6 +625,8 @@ function build(){
   D.osUnknownSpend=S.os==='all'?0:fact.filter(r=>!r.os).reduce((t,r)=>t+r.spend,0);
   {const m={}; (T.posthog_daily||[]).filter(r=>S.os==='all'||phOs(r.os)===S.os).forEach(r=>{const d=String(r.date),o=m[d]||(m[d]={date:d,dau:0,nu:0,trials:0,payers:0,rev:0});
     o.dau+=n(r.dau);o.nu+=n(r.new_users);o.trials+=n(r.trials);o.payers+=n(r.payers);o.rev+=n(r.revenue);}); D.ph=Object.values(m).sort((a,b)=>a.date<b.date?-1:1);}
+  // in-app ad revenue (LevelPlay) by day × country
+  D.adr=(T.levelplay_daily||[]).map(r=>({date:String(r.date),os:String(r.platform||''),cc:ccNorm(r.country)||'??',rev:n(r.revenue)})).filter(r=>S.os==='all'||r.os===S.os);
   D.coh=(T.posthog_cohorts||[]).map(r=>({d:String(r.install_date),n:n(r.day_n),act:n(r.active_users),tr:n(r.trials),pay:n(r.payers),rev:n(r.revenue)}));
   D.size=(T.posthog_cohort_size||[]).map(r=>({d:String(r.install_date),n:n(r.installs)}));
   D.anchor=((T.posthog_cohort_size||[])[0]||{}).anchor==='trial'?'trial':'install';
@@ -674,7 +676,10 @@ function win(endOverride){
 const inR=(d,a,b)=>d>=a&&d<=b;
 function chanOk(r){ return S.chan==='all'||r.ch===S.chan; }
 function agg(rows){ const o={spend:0,impr:0,clk:0,inst:0,trial:0,v3:0,v100:0}; rows.forEach(r=>{for(const k in o)o[k]+=r[k]||0}); return o; }
-function revenueIn(a,b){ // best available revenue: Adapty 'revenue' → PostHog → AppsFlyer sales
+/** subscription revenue + in-app ad revenue (LevelPlay pays it out as is: no store fee, so gross = net) */
+const adRevIn=(a,b)=>D.adr.filter(r=>inR(r.date,a,b)).reduce((s,r)=>s+r.rev,0);
+function revenueIn(a,b){const r=subRevenueIn(a,b),ads=adRevIn(a,b);return {v:r.v+ads,ads,src:r.src+(ads?' + LevelPlay ads':'')};}
+function subRevenueIn(a,b){ // best available revenue: Adapty 'revenue' → PostHog → AppsFlyer sales
   const m=D.adapty.some(r=>r.m==='revenue_net')?'revenue_net':'revenue';
   const ad=D.adapty.filter(r=>r.m===m&&inR(r.date,a,b)); if(ad.length) return {v:ad.reduce((s,r)=>s+r.v,0),src:m==='revenue_net'?'Adapty (net of store fee & tax)':'Adapty (gross)'};
   const ph=D.ph.filter(r=>inR(r.date,a,b)); if(ph.some(r=>r.rev)) return {v:ph.reduce((s,r)=>s+r.rev,0),src:'PostHog'};
@@ -684,7 +689,7 @@ function period(a,b){
   const rows=D.fact.filter(r=>inR(r.date,a,b)&&chanOk(r)), t=agg(rows);
   const ph=D.ph.filter(r=>inR(r.date,a,b)), payers=ph.reduce((s,r)=>s+r.payers,0), trialsPH=ph.reduce((s,r)=>s+r.trials,0);
   const rev=revenueIn(a,b);
-  t.trialAll=t.trial||trialsPH; t.payers=payers; t.rev=rev.v; t.revSrc=rev.src;
+  t.trialAll=t.trial||trialsPH; t.payers=payers; t.rev=rev.v; t.revAds=rev.ads; t.revSrc=rev.src;
   t.cpi=div(t.spend,t.inst); t.cpt=div(t.spend,t.trialAll); t.cac=div(t.spend,payers); t.roas=div(t.rev,t.spend);
   t.ctr=div(t.clk,t.impr); t.cpc=div(t.spend,t.clk); t.cpm=div(t.spend*1000,t.impr);
   return t;
@@ -909,7 +914,7 @@ VIEWS.overview=()=>{
    ${kpi('Installs',fK(c.inst),c.inst,p.inst,{extra:fUsd2(c.cpi)})}
    ${kpi('Trials',fK(c.trial),c.trial,p.trial,{extra:fUsd2(div(c.spend,c.trial))})}
    ${kpi('Total ROAS',fX(tr),tr,trp,{hero:true,extra:fX(r0)+' W0'})}
-   ${kpi('Net Revenue',fUsd(c.rev),c.rev,p.rev)}
+   ${kpi('Net Revenue',fUsd(c.rev),c.rev,p.rev,c.revAds>0?{extra:(c.revAds<10?fUsd2:fUsd)(c.revAds)+' ads'}:{})}
    ${kpi('Paid subscriptions',fK(subsNow),subsNow,subsPrev)}</div>
    <h2>Return on ad spend</h2>${w0Card('ov_w0')}
    <div class="card"><div class="hd"><div><h3 data-srcid="ov_cum">Cumulative spend vs revenue</h3></div><div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap"><div class="legend"></div><div class="pillbar"><div class="seg" id="segRev"></div></div></div></div><div id="ov_cum" class="chart"></div></div>
@@ -940,6 +945,7 @@ function renderCum(el){
   requestAnimationFrame(placeThumbs);
   const w=win(), dates=dayList(w.from,w.to), m=revMode()==='net'?'revenue_net':'revenue';
   const sp={},rv={};D.fact.forEach(r=>{if(inR(r.date,w.from,w.to))sp[r.date]=(sp[r.date]||0)+r.spend});D.adapty.filter(r=>r.m===m&&inR(r.date,w.from,w.to)).forEach(r=>rv[r.date]=(rv[r.date]||0)+r.v);
+  D.adr.forEach(r=>{if(inR(r.date,w.from,w.to))rv[r.date]=(rv[r.date]||0)+r.rev});
   let a=0,b=0;const cs=dates.map(d=>a+=sp[d]||0), cr=dates.map(d=>b+=rv[d]||0);
   if(!D.adapty.some(r=>r.m===m)){el.innerHTML='<div class="empty">No Adapty revenue yet — press Pull Live Data</div>';return;}
   timeChart(el,{dates,type:'line',fmt:fUsd,series:[{name:(m==='revenue'?'Gross':'Net')+' revenue',color:'var(--c1)',values:cr,agg:'last'},{name:'Spend',color:'var(--c2)',values:cs,agg:'last'}]});
@@ -1325,6 +1331,7 @@ VIEWS.geo.after=()=>{
   net.forEach(r=>{const o=get(r.cc);o.spend+=r.spend;if(r.date<=CUTOFF)o.spendF+=r.spend;if(!af.length)o.inst+=r.inst});
   af.forEach(r=>{const o=get(r.cc);o.inst+=r.inst;o.trial+=r.trial});
   ps.forEach(p=>{const pay=p.pays.filter(e=>e.t>=t0&&e.t<t1);if(!pay.length&&!(p.pays[0]&&p.pays[0].t>=t0&&p.pays[0].t<t1))return;const o=get(p.cc||'??');o.rev+=pay.reduce((s,e)=>s+e.net,0);if(p.pays[0]&&p.pays[0].t>=t0&&p.pays[0].t<t1)o.payers++;});
+  D.adr.forEach(r=>{if(inR(r.date,w.from,w.to))get(r.cc).rev+=r.rev});
   // trial → paid: trials started in the window whose trial has ended (start ≤ today − 4), by store country
   ps.forEach(p=>{if(!isFinite(p.trialT)||p.trialT<t0||p.trialT>=t1||p.start>CUTOFF)return;const o=get(p.cc||'??');o.tr2++;if(p.pays.length)o.tp2++;});
   if(wa)cohCc.forEach(cc=>{const o=get(cc);o.w0=cohSum(r=>r.ch==='geo'&&r.camp===cc,w.from,w.to)});
@@ -1358,7 +1365,7 @@ VIEWS.geo.after=()=>{
 VIEWS.sources=()=>`<div class="card"><div class="hd"><div><h3 data-srcid="t_src">Data sources</h3></div>${EMBED?'':'<button class="btn" id="bConn">Connection</button>'}</div><div id="t_src"></div></div>
  <h2 data-srcid="t_tabs">Sheet tabs</h2><div id="t_tabs"></div>`;
 VIEWS.sources.after=()=>{
-  const names={meta:'Meta Ads',google:'Google Ads',asa:'Apple Search Ads',appsflyer:'AppsFlyer',posthog:'PostHog',adapty:'Adapty',cohorts:'Adapty install cohorts (channels)',cohorts_split:'Adapty install cohorts (campaigns & countries)',geo:'Geo (networks + AppsFlyer)',users:'Active users & retention (PostHog)'};
+  const names={meta:'Meta Ads',google:'Google Ads',asa:'Apple Search Ads',appsflyer:'AppsFlyer',posthog:'PostHog',adapty:'Adapty',cohorts:'Adapty install cohorts (channels)',cohorts_split:'Adapty install cohorts (campaigns & countries)',geo:'Geo (networks + AppsFlyer)',users:'Active users & retention (PostHog)',levelplay:'Ad revenue (LevelPlay)'};
   const rows=Object.keys(names).map(k=>{const s=D.src.find(x=>x.source===k)||{};return {name:names[k],status:s.status||'not pulled',rows:+s.rows||0,msg:s.message||'',at:s.pulled_at?new Date(s.pulled_at).toLocaleString():'–',sec:s.seconds===''||s.seconds==null?NaN:+s.seconds}});
   table($('#t_src'),'src',[{k:'name',label:'Source',txt:true},{k:'status',label:'Status',txt:true,html:r=>`<span class="pill ${r.status==='ok'?'ok':r.status==='error'?'error':'skipped'}">${esc(r.status)}</span>`},{k:'rows',label:'Rows written',tot:d=>sumK(d,'rows'),fmt:f0},{k:'at',label:'Last pull',txt:true},{k:'sec',label:'Seconds',fmt:f0,tot:d=>sumK(d.filter(r=>isFinite(r.sec)),'sec')},{k:'msg',label:'Message',txt:true}],rows,{search:false});
   const T=S.raw.tabs;
@@ -1369,7 +1376,7 @@ const TABS_UI=[['overview','Overview'],['actives','Active Users'],['subs','Subsc
 const TITLES={...Object.fromEntries(TABS_UI),sources:'Data Sources'};
 /* where each page's numbers come from (shown when hovering a page, chart or table title) */
 const SOURCES={
-  overview:[['Spend, installs','Meta, Google Ads, Apple Search Ads (minus promotions); fixed-bid channels: AppsFlyer events × bid'],['Trials','AppsFlyer'],['Total ROAS','Adapty net revenue ÷ all ad spend'],['W0','Adapty install cohorts'],['Net revenue, paid subs','Adapty'],['Payers','PostHog']],
+  overview:[['Spend, installs','Meta, Google Ads, Apple Search Ads (minus promotions); fixed-bid channels: AppsFlyer events × bid'],['Trials','AppsFlyer'],['Total ROAS','(Adapty net revenue + LevelPlay ad revenue) ÷ all ad spend'],['W0','Adapty install cohorts (subscriptions only)'],['Net revenue','Adapty + LevelPlay ads'],['Paid subs','Adapty'],['Payers','PostHog']],
   subs:[['Everything','Adapty analytics']],
   channels:[['Spend, impr., clicks, installs','Meta, Google Ads, Apple Search Ads'],['Trials','AppsFlyer']],
   campaigns:[['Spend, impr., clicks, installs','Meta, Google Ads, Apple Search Ads; fixed-bid channels: AppsFlyer (spend = events × bid)'],['Google installs, trials','AppsFlyer'],['W0','Adapty install cohorts']],
@@ -1378,13 +1385,13 @@ const SOURCES={
   users:[['Users, DAU, trials, payers','PostHog'],['Trial→paid, install→paid','Adapty events in PostHog'],['Paid installs','Meta, Google Ads, Apple Search Ads']],
   cohorts:[['Cohort ROAS, W0 ROAS','Adapty install cohorts + network spend'],['LTV, heatmaps','PostHog cohorts'],['Spend','Meta, Google Ads, Apple Search Ads']],
   retention:[['Users, DAU, trials, payers','PostHog'],['App-open retention','PostHog app_open'],['Purchase retention, trial→paid','Adapty events in PostHog (sandbox excluded)'],['Paid installs','Meta, Google Ads, Apple Search Ads']],
-  geo:[['Spend by country','Meta, Google Ads, Apple Search Ads'],['Installs, trials','AppsFlyer geo report'],['Revenue, payers','Adapty events in PostHog'],['W0, LTV','Adapty install cohorts by country'],['Retention','PostHog app_open']],
+  geo:[['Spend by country','Meta, Google Ads, Apple Search Ads'],['Installs, trials','AppsFlyer geo report'],['Revenue','Adapty events in PostHog + LevelPlay ads'],['Payers','Adapty events in PostHog'],['W0, LTV','Adapty install cohorts by country'],['Retention','PostHog app_open']],
   sources:[['Pull status','Google Sheet']],
 };
 const NET='Meta, Google Ads, Apple Search Ads', COH='Adapty install cohorts';
 const SRC={
   ch_spend:[['Spend',NET]], ch_rev:[['W0 revenue, revenue to date',COH],['Spend',NET]], ch_inst:[['Installs',NET]], ch_cpi:[['Spend, installs',NET]],
-  ov_w0:[['W0 revenue',COH],['Spend',NET]], ov_cum:[['Spend',NET],['Gross / net revenue','Adapty']], k_w0:[['W0 revenue',COH],['Spend',NET]],
+  ov_w0:[['W0 revenue',COH],['Spend',NET]], ov_cum:[['Spend',NET],['Gross / net revenue','Adapty + LevelPlay ads']], k_w0:[['W0 revenue',COH],['Spend',NET]],
   t_chan:[['Spend, impr., clicks, installs',NET],['Trials','AppsFlyer'],['W0',COH]],
   c_share:[['Spend',NET]], c_cpt:[['Spend',NET],['Trials','AppsFlyer']], c_ctr:[['Clicks, impressions',NET]], c_cpm:[['Spend, impressions',NET]],
   t_daily:[['Spend, impr., clicks, installs',NET],['Trials','AppsFlyer']],
@@ -1552,7 +1559,7 @@ const localDay=d=>new Date(d.getTime()-d.getTimezoneOffset()*6e4).toISOString().
 function upd(state,text,ms){const u=$('#upd');clearTimeout(u._t);u.hidden=false;u.querySelector('.t').textContent=text;
   u.className='upd '+state;void u.offsetWidth;u.classList.add('on');
   if(ms)u._t=setTimeout(()=>{u.classList.remove('on');u._t=setTimeout(()=>{u.hidden=true},400)},ms);}
-const PULL_GROUPS=[['cohorts'],['cohorts_split'],['adapty'],['posthog'],['geo'],['users'],['meta','google','asa','appsflyer']];
+const PULL_GROUPS=[['cohorts'],['cohorts_split'],['adapty'],['posthog'],['geo'],['users','levelplay'],['meta','google','asa','appsflyer']];
 $('#bPull').onclick=async()=>{
   const b=$('#bPull'); if(b.disabled)return; b.disabled=true;b.classList.add('busy');$('#bPullM').classList.add('busy');$('#bMore').classList.add('busy');$('#pullTxt').textContent='Pulling…';
   try{
