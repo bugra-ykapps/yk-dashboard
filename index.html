@@ -1238,8 +1238,9 @@ function ltvCurve(rows){let v=NaN;return RCOLS.map(([p],k)=>{
   v+=div(e.reduce((s,r)=>s+r.rv[p]-r.rv[q],0),sumK(e,'inst'))||0;return v;});}
 function renderCohortRoas(el){
   const rows=cohortRoasRows();
-  // Total row, chain-linked over install days: W0 over every day that has it, then each step grows by what the days
-  // that reached both points gained between them (so a column never mixes in a different set of days than the one before)
+  // Chain-linked over install days, for every week / month row and for the Total row: W0 over every day that has it,
+  // then each step grows by what the days that reached both points gained between them. A column never mixes in a
+  // different set of days than the one before; only refunds (Adapty's net revenue subtracts them) can lower a later column.
   const PS=RCOLS.slice(2).map(([p])=>p), memo=new WeakMap();
   const chain=w=>{if(memo.has(w))return memo.get(w);const rs=daysOf(w);let v=NaN;const out=PS.map((p,k)=>{
     if(k===0){const x=rs.filter(r=>isFinite(r['r'+p]));return v=x.length?div(sumK(x,'r'+p),sumK(x,'spend')):NaN;}
@@ -1249,7 +1250,8 @@ function renderCohortRoas(el){
   heatT(el,{rows,first:'Install '+per(),fmt:fX,scale:1.2,
     pre:[{label:'Installs',get:r=>r.inst,fmt:fK,tot:rs=>sumK(rs,'inst')},{label:'Spend',get:r=>r.spend,fmt:fUsd,tot:rs=>sumK(rs,'spend')},
       {label:'Paid (active)',get:r=>r,fmt:r=>r.payers?`${f0(r.payers)} <small class="pc">(${f0(r.active||0)})</small>`:'–',tot:rs=>({active:sumK(rs,'active'),payers:sumK(rs,'payers')})}],
-    cols:RCOLS.slice(2).map(([p,l],k)=>({label:l,get:r=>!isFinite(r['r'+p])?NaN:r['_dr'+p]>0?r['r'+p]/r['_dr'+p]:'nospend',tot:rs=>chain(rs)[k]})),tot:{label:'Total'}});
+    cols:RCOLS.slice(2).map(([p,l],k)=>({label:l,get:r=>{if(!isFinite(r['r'+p]))return NaN;if(!(r['_dr'+p]>0)&&!(r.spend>0&&!r._days))return 'nospend';
+      if(!r._days)return r.spend>0?r['r'+p]/r.spend:'nospend';const v=chain([r]);return isFinite(v[k])?v[k]:'nospend';},tot:rs=>chain(rs)[k]})),tot:{label:'Total'}});
 }
 
 /* ============================================================ Retention */
