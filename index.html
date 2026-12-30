@@ -1197,7 +1197,7 @@ function heatT(el,{rows,first='Install date',pre=[],cols,fmt,scale,tot}){
   // a column marked `own` is coloured against its own maximum (e.g. CVR next to week-over-week retention)
   cols.forEach(c=>{c._mx=c.own?Math.max(...rows.map(r=>c.get(r)).filter(num),1e-9):mx});
   const td=(v,lab,c,r)=>{if(v==='nospend')return '<td style="color:var(--muted);background:var(--card-2)">–</td>';if(!isFinite(v))return '<td></td>';const k=Math.min(1,v/c._mx),pct=Math.round(6+k*84);
-    return `<td style="background:color-mix(in srgb,var(--ink) ${pct}%,var(--card));color:${pct>48?'var(--on-ink)':'var(--ink)'}" data-t="${esc(String(fmtD(lab)).replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim())} · ${c.label}: ${fmt(v)}${c.tip&&r?esc(' · '+c.tip(r)):''}">${fmt(v)}</td>`};
+    return `<td style="background:color-mix(in srgb,var(--ink) ${pct}%,var(--card));color:${pct>48?'var(--on-ink)':'var(--ink)'}" data-t="${esc(String(fmtD(lab)).replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim())} · ${c.label}: ${fmt(v)}${c.tip&&r&&c.tip(r)?esc(' · '+c.tip(r)):''}">${fmt(v)}</td>`};
   el.innerHTML=`<div class="tablewrap"><table class="heat"><thead><tr><th>${first}</th>${pre.map(p=>`<th class="pre">${p.label}</th>`).join('')}${cols.map(c=>`<th>${c.label}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr><td>${fmtD(r.label)}</td>${pre.map(p=>`<td class="pre">${p.fmt(p.get(r))}</td>`).join('')}${cols.map(c=>td(c.get(r),r.label,c,r)).join('')}</tr>`).join('')}</tbody>${tot?`<tfoot><tr><td>${tot.label||'Total'}</td>${pre.map(p=>`<td class="pre">${p.tot?p.fmt(p.tot(rows)):''}</td>`).join('')}${cols.map(c=>{const v=c.tot?c.tot(rows):NaN;return `<td>${isFinite(v)?fmt(v):''}</td>`}).join('')}</tr></tfoot>`:''}</table></div>`;
   el.querySelectorAll('[data-t]').forEach(n=>{n.onmousemove=e=>showTip(e,n.dataset.t);n.onmouseleave=hideTip});
 }
@@ -1238,20 +1238,23 @@ function ltvCurve(rows){let v=NaN;return RCOLS.map(([p],k)=>{
   v+=div(e.reduce((s,r)=>s+r.rv[p]-r.rv[q],0),sumK(e,'inst'))||0;return v;});}
 function renderCohortRoas(el){
   const rows=cohortRoasRows();
-  // Chain-linked over install days, for every week / month row and for the Total row: W0 over every day that has it,
-  // then each step grows by what the days that reached both points gained between them. A column never mixes in a
-  // different set of days than the one before; only refunds (Adapty's net revenue subtracts them) can lower a later column.
+  // Chain-linked over install days, for every week / month row and for the Total row (as the LTV curve): W0 over every
+  // day that has it, then each step adds what the days that reached both points earned between them per $ of their spend.
+  // A column never mixes in a different set of days than the one before; only refunds (Adapty's net revenue subtracts
+  // them) can lower a later column. Additive, not a ratio, so a few old cohorts with fast growth don't inflate the rest.
   const PS=RCOLS.slice(2).map(([p])=>p), memo=new WeakMap();
   const chain=w=>{if(memo.has(w))return memo.get(w);const rs=daysOf(w);let v=NaN;const out=PS.map((p,k)=>{
     if(k===0){const x=rs.filter(r=>isFinite(r['r'+p]));return v=x.length?div(sumK(x,'r'+p),sumK(x,'spend')):NaN;}
     const q=PS[k-1],x=rs.filter(r=>isFinite(r['r'+p])&&isFinite(r['r'+q]));if(!x.length||!isFinite(v))return v=NaN;
-    const a=sumK(x,'r'+q),b=sumK(x,'r'+p);return v=a>0?v*b/a:v+div(b-a,sumK(x,'spend'));});
+    const sp=sumK(x,'spend');return v=sp>0?v+(sumK(x,'r'+p)-sumK(x,'r'+q))/sp:v;});
     memo.set(w,out);return out;};
+  const refundTip=(w,k)=>{const r=!w._days?w:w._days.length===1?w._days[0]:null;if(!r||k===0)return '';const q=PS[k-1],d=r['r'+q]-r['r'+PS[k]];return d>0.005?`refund: net revenue −${fUsd2(d)} since ${RCOLS[k+1][1]}`:''};
   heatT(el,{rows,first:'Install '+per(),fmt:fX,scale:1.2,
     pre:[{label:'Installs',get:r=>r.inst,fmt:fK,tot:rs=>sumK(rs,'inst')},{label:'Spend',get:r=>r.spend,fmt:fUsd,tot:rs=>sumK(rs,'spend')},
       {label:'Paid (active)',get:r=>r,fmt:r=>r.payers?`${f0(r.payers)} <small class="pc">(${f0(r.active||0)})</small>`:'–',tot:rs=>({active:sumK(rs,'active'),payers:sumK(rs,'payers')})}],
     cols:RCOLS.slice(2).map(([p,l],k)=>({label:l,get:r=>{if(!isFinite(r['r'+p]))return NaN;if(!(r['_dr'+p]>0)&&!(r.spend>0&&!r._days))return 'nospend';
-      if(!r._days)return r.spend>0?r['r'+p]/r.spend:'nospend';const v=chain([r]);return isFinite(v[k])?v[k]:'nospend';},tot:rs=>chain(rs)[k]})),tot:{label:'Total'}});
+      if(!r._days)return r.spend>0?r['r'+p]/r.spend:'nospend';const v=chain([r]);return isFinite(v[k])?v[k]:'nospend';},tip:r=>refundTip(r,k),tot:rs=>chain(rs)[k]})),
+    tot:{label:'<span data-t="Blended over all spend: W0 over every install day that has it, then each step adds what the days old enough for it earned per $ spent. Younger cohorts are assumed to grow like the older ones, so a column can be above every row.">Total</span>'}});
 }
 
 /* ============================================================ Retention */
